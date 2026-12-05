@@ -10,10 +10,12 @@ private final class MacClippyLockedCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
 
-    func increment() {
+    @discardableResult
+    func increment() -> Int {
         lock.lock()
+        defer { lock.unlock() }
         count += 1
-        lock.unlock()
+        return count
     }
 
     var value: Int {
@@ -23,7 +25,48 @@ private final class MacClippyLockedCounter: @unchecked Sendable {
     }
 }
 
+private final class MacClippyThumbnailResetTestQueue: OperationQueue, @unchecked Sendable {
+    var beforeCancelAll: (@Sendable () -> Void)?
+
+    override func cancelAllOperations() {
+        beforeCancelAll?()
+        super.cancelAllOperations()
+    }
+}
+
 final class MacClippyCardThumbnailLoaderTests: XCTestCase {
+    func testCompletedAndCancelledLoadsReleaseOperationsAndDecodeDependencies() {
+        for cancelled in [false, true] {
+            let operations = NSHashTable<Operation>.weakObjects()
+            weak var retainedDecoder: MacClippyLockedCounter?
+            var waiters: [MacClippyCardThumbnailWaiter] = []
+            autoreleasepool {
+                let decoder = MacClippyLockedCounter()
+                retainedDecoder = decoder
+                let queue = OperationQueue()
+                queue.isSuspended = true
+                let loader = MacClippyCardThumbnailLoader(cache: NSCache(), queue: queue) { _, _, _ in
+                    decoder.increment()
+                    return Self.pngImage()
+                }
+                for _ in 0..<100 {
+                    waiters.append(loader.load(id: .generate(), maxPixelSize: 32) { _ in })
+                }
+                for operation in queue.operations { operations.add(operation) }
+                XCTAssertEqual(operations.allObjects.count, 100)
+                if cancelled { loader.resetForSessionEnd() }
+                queue.isSuspended = false
+                queue.waitUntilAllOperationsAreFinished()
+                loader.resetForSessionEnd()
+                XCTAssertEqual(decoder.value, cancelled ? 0 : 100)
+            }
+            withExtendedLifetime(waiters) {
+                XCTAssertTrue(operations.allObjects.isEmpty, "cancelled=\(cancelled)")
+                XCTAssertNil(retainedDecoder, "cancelled=\(cancelled)")
+            }
+        }
+    }
+
     func testLastWaiterCancelsInFlightWorkAndSkipsCache() throws {
         let id = RecordID.generate()
         let started = expectation(description: "thumbnail work started")
@@ -242,7 +285,7 @@ final class MacClippyCardThumbnailLoaderTests: XCTestCase {
         )
     }
 
-    private static func pngImage() -> CGImage {
+    fileprivate static func pngImage() -> CGImage {
         let png = Data(
             base64Encoded: """
             iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=
@@ -250,5 +293,36 @@ final class MacClippyCardThumbnailLoaderTests: XCTestCase {
         )!
         let source = CGImageSourceCreateWithData(png as CFData, nil)!
         return CGImageSourceCreateImageAtIndex(source, 0, nil)!
+    }
+}
+
+final class MacClippyThumbnailResetTests: XCTestCase {
+    func testRequestRegisteredDuringSessionResetReceivesItsOwnThumbnail() {
+        let queue = MacClippyThumbnailResetTestQueue()
+        queue.isSuspended = true
+        let loader = MacClippyCardThumbnailLoader(cache: NSCache(), queue: queue) { _, _, _ in
+            MacClippyCardThumbnailLoaderTests.pngImage()
+        }
+        let id = RecordID.generate()
+        let registrations = MacClippyLockedCounter()
+        let received = expectation(description: "replacement request completed")
+        let registerReplacement: @Sendable () -> Void = {
+            guard registrations.increment() == 1 else { return }
+            _ = loader.load(id: id, maxPixelSize: 32) { image in
+                XCTAssertNotNil(image)
+                received.fulfill()
+            }
+        }
+        // Insert at the earliest observable cancellation boundary, while the queue is still suspended.
+        queue.beforeCancelAll = registerReplacement
+        _ = loader.load(id: id, maxPixelSize: 32) { image in
+            XCTAssertNil(image)
+            registerReplacement()
+        }
+        loader.resetForSessionEnd()
+        queue.beforeCancelAll = nil
+        queue.isSuspended = false
+        wait(for: [received], timeout: 2)
+        XCTAssertNotNil(loader.cachedImage(id: id, maxPixelSize: 32))
     }
 }

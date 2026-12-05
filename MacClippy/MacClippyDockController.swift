@@ -259,7 +259,12 @@ final class MacClippyDockController {
 
     private func configureModelCallbacks() {
         model.actionToastHandler = { [weak self] feedback in
-            self?.showCopyToast(title: feedback.title, duration: feedback.toastDuration)
+            self?.showCopyToast(title: feedback.title, systemImage: feedback.systemImage,
+                                duration: feedback.toastDuration)
+        }
+        model.finishHiddenQueueSession = { [weak self] in
+            guard let self, self.didOrderOutBeforePaste else { return }
+            self.hide()
         }
         model.snippetUpdateHandler = { [weak self] id in
             guard let self, self.panel?.isVisible == true,

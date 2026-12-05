@@ -44,6 +44,49 @@ final class MacClippyBackupArchiveTests: XCTestCase {
         XCTAssertTrue(MacClippyBackupSettingsPolicy.canRestore(validation))
     }
 
+    func testArchiveRestoresLibrariesWithoutBlobFiles() throws {
+        for count in [0, 257] {
+            let sourceURL = rootURL.appendingPathComponent("source-\(count)")
+            let source = try makeFixture(at: sourceURL, key: SymmetricKey(size: .bits256))
+            defer { source.close() }
+            var records: [(RecordID, String)] = []
+            for index in 0..<count {
+                let text = "Text-only clipboard entry \(index)"
+                let entry = try source.clipboard.append(
+                    .text(text),
+                    representations: [.init(uti: "public.utf8-plain-text", payloadBytes: Data(text.utf8))]
+                )
+                records.append((entry.id, text))
+            }
+            let archive = rootURL.appendingPathComponent("history-\(count).macclippybackup")
+            let passphrase = "text-only archive"
+            let manifest = try MacClippyBackup.createArchive(
+                sources: source.sources, blobsURL: sourceURL.appendingPathComponent("blobs"),
+                keySource: source.clipboard.backupKeySource, to: archive,
+                options: .init(passphrase: passphrase, pbkdf2Iterations: MacClippyBackupArchive.minimumPBKDF2Iterations)
+            )
+            XCTAssertFalse(manifest.files.contains { $0.relativePath.hasPrefix("blobs/") })
+            let validation = try MacClippyBackup.validateArchive(at: archive, passphrase: passphrase)
+            XCTAssertTrue(MacClippyBackupSettingsPolicy.canRestore(validation))
+
+            let destination = rootURL.appendingPathComponent("restored-\(count)")
+            let targetKey = SymmetricKey(size: .bits256)
+            _ = try MacClippyBackup.installArchiveIntoLiveRoot(
+                from: archive, passphrase: passphrase, liveRootURL: destination,
+                targetKeySource: MacClippyBackupKeySource(key: targetKey)
+            )
+            try MacClippyBackup.finalizePendingRestore(at: destination)
+            let restored = try makeFixture(at: destination, key: targetKey)
+            defer { restored.close() }
+            XCTAssertEqual(try restored.clipboard.databaseRowCount(), Int64(count))
+            for (recordID, text) in records {
+                let snapshot = try restored.clipboard.playbackSnapshot(for: recordID)
+                XCTAssertEqual(snapshot.record, .text(text))
+                XCTAssertEqual(snapshot.representations.first?.payloadBytes, Data(text.utf8))
+            }
+        }
+    }
+
     func testArchiveDetectsTamperingAndTruncation() throws {
         let archiveURL = rootURL.appendingPathComponent("multi-chunk.macclippybackup")
         _ = try createMultiChunkTestArchive(to: archiveURL)

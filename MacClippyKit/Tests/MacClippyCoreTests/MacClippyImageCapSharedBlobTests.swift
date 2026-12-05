@@ -24,6 +24,29 @@ final class MacClippyImageCapSharedBlobTests: XCTestCase {
         XCTAssertTrue(try fixture.blobs.contains(id: sharedBlob))
     }
 
+    func testRemovingAnotherImageBeforeCommitCanSatisfyImageQuota() throws {
+        let fixture = try makeFixture()
+        defer { cleanup(fixture) }
+        let blobs = try (1...3).map { try fixture.blobs.write(Data(repeating: UInt8($0), count: 100)) }
+        let records = try blobs.enumerated().map { index, blob in
+            try appendImage(blob, at: Double(index + 1), in: fixture.store)
+        }
+        let budget = try fixture.blobs.byteSizeChecked(id: blobs[0]) + fixture.blobs.byteSizeChecked(id: blobs[1])
+
+        try RetentionPolicy(maxImageBytes: budget).enforceImageCap(
+            store: fixture.store, blobs: fixture.blobs, search: fixture.search, protectedIDs: [],
+            withCommitFence: { commit in
+                try fixture.store.delete(id: records[2].id)
+                try fixture.blobs.delete(id: blobs[2])
+                try commit()
+            }
+        )
+
+        XCTAssertEqual(try fixture.store.metas(for: records.map(\.id)).map(\.id), records.prefix(2).map(\.id))
+        XCTAssertTrue(try fixture.blobs.contains(id: blobs[0]))
+        XCTAssertTrue(try fixture.blobs.contains(id: blobs[1]))
+    }
+
     func testImageUsageBelowCapDeletesNothing() throws {
         let fixture = try makeFixture()
         defer { cleanup(fixture) }
@@ -133,6 +156,13 @@ final class MacClippyImageCapSharedBlobTests: XCTestCase {
         for index in 0..<257 {
             recordIDs.append(try appendImage(sharedBlob, at: Double(index + 1), in: fixture.store).id)
         }
+        let snapshot = try RetentionPolicy.libraryPayloadUsage(store: fixture.store, blobs: fixture.blobs) { [] }
+        let usage = try XCTUnwrap(snapshot)
+        let inlineBytes = try recordIDs.reduce(0) { try $0 + fixture.store.storageFootprint(for: $1).inlineBytes }
+        XCTAssertEqual(usage.unprotectedHistory.itemCount, 257)
+        let sharedBytes = Int64(try fixture.blobs.byteSizeChecked(id: sharedBlob))
+        XCTAssertEqual(usage.imageBytes, sharedBytes)
+        XCTAssertEqual(usage.unprotectedHistory.payloadBytes, Int64(inlineBytes) + sharedBytes)
         var commitCount = 0
 
         try RetentionPolicy(maxImageBytes: 0).enforce(

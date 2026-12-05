@@ -16,11 +16,10 @@ private struct MacClippyImageRetentionContext {
     let store: ClipboardStore
     let blobs: BlobStore
     let search: SearchStore
-    let protectedIDs: Set<RecordID>
+    let budget: MacClippyRetentionBudget
     let maxImageBytes: Int
     let shouldContinue: () -> Bool
     let withCommitFence: (() throws -> Void) throws -> Void
-    let protectedIDsProvider: (() throws -> Set<RecordID>)?
 }
 
 extension MacClippyRetentionPolicy {
@@ -34,23 +33,25 @@ extension MacClippyRetentionPolicy {
         protectedIDsProvider: (() throws -> Set<RecordID>)? = nil
     ) throws {
         guard let maxImageBytes else { return }
-        guard shouldContinue() else { return }
-        let context = MacClippyImageRetentionContext(
-            store: store,
-            blobs: blobs,
-            search: search,
-            protectedIDs: protectedIDs,
-            maxImageBytes: maxImageBytes,
-            shouldContinue: shouldContinue,
-            withCommitFence: withCommitFence,
-            protectedIDsProvider: protectedIDsProvider
-        )
+        try MacClippyRetentionBudget.enforce(
+            store: store, protectedIDs: protectedIDs, provider: protectedIDsProvider, shouldContinue: shouldContinue
+        ) { budget in
+            let context = MacClippyImageRetentionContext(
+                store: store, blobs: blobs, search: search, budget: budget,
+                maxImageBytes: max(0, maxImageBytes), shouldContinue: shouldContinue,
+                withCommitFence: withCommitFence
+            )
+            try Self.enforceImageCap(context)
+        }
+    }
+
+    private static func enforceImageCap(_ context: MacClippyImageRetentionContext) throws {
         let total = try Self.imageStorageBytes(context)
-        guard shouldContinue(), total > maxImageBytes else { return }
+        guard context.shouldContinue(), total > context.maxImageBytes else { return }
 
         var remaining = total
         var madeProgress = true
-        while remaining > maxImageBytes, madeProgress, shouldContinue() {
+        while remaining > context.maxImageBytes, madeProgress, context.shouldContinue() {
             madeProgress = false
             try Self.deleteImagePageCandidates(
                 context: context,
@@ -95,7 +96,7 @@ extension MacClippyRetentionPolicy {
             contentKind: .image,
             shouldContinue: context.shouldContinue
         ) { page in
-            let candidates = page.filter { !context.protectedIDs.contains($0.id) }
+            let candidates = page.filter { !context.budget.protectedIDs.contains($0.id) }
             var candidateIndex = 0
             while remaining > context.maxImageBytes,
                   candidateIndex < candidates.count,
@@ -173,10 +174,10 @@ extension MacClippyRetentionPolicy {
     ) throws -> [RecordID] {
         let deletion = try deleteRecords(
             batch.ids,
+            budget: context.budget,
             store: context.store,
             blobs: context.blobs,
             search: context.search,
-            protectedIDsProvider: context.protectedIDsProvider,
             shouldContinue: context.shouldContinue,
             withCommitFence: context.withCommitFence,
             revalidateIDs: { ids in

@@ -27,15 +27,21 @@ extension MacClippyDockModel {
         applyEmptyOverwriteEvent(.userKeyEvent)
     }
 
+    var hiddenSearchFilterTokens: Set<String> {
+        searchFieldPreservedTokens ?? Set(searchFilterChips.map(\.token))
+    }
+
     func commitSearchFieldText(_ incoming: String, hasMarkedText: Bool = false) {
         let current = query
+        let preservedTokens = hiddenSearchFilterTokens
         query = MacClippyDockSearchQueryWritePolicy.committedQuery(
             current: current,
             incoming: incoming,
             allowEmptyOverwrite: allowsEmptySearchFieldOverwrite,
             hasMarkedText: hasMarkedText,
-            preservedTokens: Set(searchFilterChips.map(\.token))
+            preservedTokens: preservedTokens
         )
+        searchFieldPreservedTokens = preservedTokens
         if !incoming.isEmpty, incoming != current {
             applyEmptyOverwriteEvent(.nonEmptyFieldCommit)
         }

@@ -275,7 +275,10 @@ extension AppDelegate {
                 try runtime.createArchiveBackup(at: url, passphrase: passphrase, overwrite: overwrite)
             }
             DispatchQueue.main.async {
-                guard self.maintenanceGeneration == generation, self.runtime === runtime else { return }
+                guard self.maintenanceGeneration == generation, self.runtime === runtime else {
+                    completion(.failure(CancellationError()))
+                    return
+                }
                 completion(result)
             }
         }

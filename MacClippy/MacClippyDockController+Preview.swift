@@ -18,7 +18,7 @@ extension MacClippyDockController: MacClippySystemQuickLookHosting {
         }
         if requestedTarget == nil { model.ensureFocusedSelection() }
         guard let target = requestedTarget ?? model.focusedPreviewTarget else {
-            if model.isLoading {
+            if model.isLoadingVisibleTab {
                 retryPreviewWhenReady(attempt: 0)
             }
             return
@@ -58,7 +58,7 @@ extension MacClippyDockController: MacClippySystemQuickLookHosting {
                     self.showPreview()
                     return
                 }
-                guard self.model.isLoading else {
+                guard self.model.isLoadingVisibleTab else {
                     self.previewRetryTask = nil
                     return
                 }

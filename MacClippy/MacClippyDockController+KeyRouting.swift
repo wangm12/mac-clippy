@@ -86,7 +86,7 @@ extension MacClippyDockController {
             hasMultipleSelection: model.hasMultipleSelection,
             detailsEditing: detailsEditing != .none,
             hasTextSelection: hasNativeTextSelection,
-            isLoading: model.isLoading,
+            isLoading: model.isLoadingVisibleTab,
             alwaysPastePlainText: MacClippyRetentionPreferences.alwaysPastePlainText(from: model.defaults),
             letInputMethodOwnTyping: MacClippyDockInputMethodPolicy.letsInputMethodOwnTyping(
                 hasMarkedText: hasMarkedText,

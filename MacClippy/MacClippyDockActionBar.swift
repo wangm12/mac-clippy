@@ -236,14 +236,16 @@ struct TopRoundedRectangle: Shape {
 // in-dock overlay. Auto-dismissed by the controller after ~1.2s.
 struct MacClippyCopyToastView: View {
     let title: String
+    var systemImage = "checkmark.circle.fill"
     var showsShadow = false
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: "checkmark.circle.fill")
+            Image(systemName: systemImage)
             Text(title)
-                .fixedSize(horizontal: true, vertical: false)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 580)
         }
         .font(.system(size: 18, weight: .semibold))
         .foregroundStyle(MacClippyDockTheme.textColor)

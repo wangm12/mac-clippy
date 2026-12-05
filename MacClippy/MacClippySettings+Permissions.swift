@@ -6,7 +6,6 @@ import UniformTypeIdentifiers
 import MacClippyCore
 import MacClippyPlatform
 
-
 import ApplicationServices
 import CoreGraphics
 
@@ -18,7 +17,8 @@ extension MacClippySettingsView {
             ] as CFDictionary
             _ = AXIsProcessTrustedWithOptions(options)
         }
-        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") else {
+        guard let url = URL(
+            string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") else {
             MacClippyLog.record(
                 category: .permission,
                 code: .startupFailed,
@@ -43,7 +43,8 @@ extension MacClippySettingsView {
         if !CGPreflightListenEventAccess() {
             _ = CGRequestListenEventAccess()
         }
-        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") else {
+        guard let url = URL(
+            string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") else {
             MacClippyLog.record(
                 category: .permission,
                 code: .startupFailed,
@@ -71,7 +72,7 @@ extension MacClippySettingsView {
         inputMonitoringTrusted = nextInputMonitoringTrusted
 
         if didChange {
-            (NSApp.delegate as? AppDelegate)?.refreshPermissionDependentFeatures()
+            delegate.refreshPermissionDependentFeatures()
         }
     }
 }

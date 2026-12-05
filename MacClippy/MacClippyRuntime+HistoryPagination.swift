@@ -49,8 +49,8 @@ extension MacClippyRuntime {
 
         let parsed = MacClippySearchGrammar.parse(trimmedQuery)
         guard parsed.hasStructuredClauses else {
-            return try historyPageForBareQuery(
-                parsed.bareTerms,
+            return try historyPageForSearch(
+                query: parsed, context: nil,
                 limit: limit,
                 pageToken: pageToken,
                 shouldCancel: shouldCancel
@@ -94,8 +94,8 @@ extension MacClippyRuntime {
                 shouldCancel: shouldCancel
             )
         }
-        return try historyPageForBareAndStructuredQuery(
-            context,
+        return try historyPageForSearch(
+            query: parsed, context: context, limit: limit,
             pageToken: pageToken,
             shouldCancel: shouldCancel
         )
@@ -210,143 +210,53 @@ extension MacClippyRuntime {
         return MacClippyHistoryPage(items: items, nextPageToken: nil)
     }
 
-    private func historyPageForBareQuery(
-        _ terms: [String],
+    private func historyPageForSearch(
+        query: MacClippySearchGrammar.Query,
+        context: MacClippyHistoryStructuredPageContext?,
         limit: Int,
         pageToken: MacClippyHistoryPageToken?,
         shouldCancel: () -> Bool
     ) throws -> MacClippyHistoryPage {
-        let searchCursor = try validatedSearchCursor(pageToken)
-        guard searchCursor.structuredScope == nil else { throw MacClippyHistoryPageError.searchIndexChanged }
-        var lastSearchCursor = searchCursor.searchCursor
-        var items: [MacClippyHistoryEntry] = []
-        items.reserveCapacity(limit)
-
-        while items.count < limit {
-            guard !shouldCancel() else {
-                return MacClippyHistoryPage(items: [], nextPageToken: nil)
+        let revision = try searchRevisions()
+        let previous = pageToken?.searchCursor
+        if pageToken != nil {
+            guard let previous, previous.query == query, previous.indexRevision == revision.index,
+                  previous.clipboardRevision == revision.clipboard else {
+                throw MacClippyHistoryPageError.searchIndexChanged
             }
-            let batchLimit = max(1, limit - items.count + 1)
-            let (hits, metas) = try withStoreLock {
-                let hits = try searchStore.search(terms: terms, limit: batchLimit, after: lastSearchCursor)
-                let metas = try clipboardStore.metas(for: hits.map(\.id))
-                return (hits, metas)
-            }
-            guard !hits.isEmpty else { break }
-
-            let metasByID = Dictionary(uniqueKeysWithValues: metas.map { ($0.id, $0) })
-            // History entries project from metadata and stored preview first.
-            let entriesByID = try entries(for: metas, validateContentKind: true)
-            for (index, hit) in hits.enumerated() {
-                guard !shouldCancel() else {
-                    return MacClippyHistoryPage(items: [], nextPageToken: nil)
-                }
-                guard let meta = metasByID[hit.id], let entry = entriesByID[hit.id] else { continue }
-                items.append(historySearchEntry(hit, meta: meta, entry: entry))
-                lastSearchCursor = MacClippySearchCursor(rank: hit.rank, rowID: hit.rowID)
-                guard items.count == limit else { continue }
-
-                let hasMoreInBatch = index + 1 < hits.count || hits.count == batchLimit
-                try ensureSearchRevision(searchCursor.indexRevision)
-                return MacClippyHistoryPage(
-                    items: recencySorted(items),
-                    nextPageToken: hasMoreInBatch
-                        ? .searchCursor(MacClippySearchPageCursor(
-                            indexRevision: searchCursor.indexRevision,
-                            lastRank: lastSearchCursor?.rank,
-                            lastRowID: lastSearchCursor?.rowID
-                        ))
-                        : nil
-                )
-            }
-
-            if let lastHit = hits.last {
-                lastSearchCursor = MacClippySearchCursor(rank: lastHit.rank, rowID: lastHit.rowID)
-            }
-            guard hits.count == batchLimit else { break }
         }
-
-        try ensureSearchRevision(searchCursor.indexRevision)
-        return MacClippyHistoryPage(items: recencySorted(items), nextPageToken: nil)
-    }
-
-    private func historyPageForBareAndStructuredQuery(
-        _ context: MacClippyHistoryStructuredPageContext,
-        pageToken: MacClippyHistoryPageToken?,
-        shouldCancel: () -> Bool
-    ) throws -> MacClippyHistoryPage {
-        let searchCursor = try validatedSearchCursor(pageToken)
-        let scope = try historySearchScope(
-            context, reusing: searchCursor.structuredScope, shouldCancel: shouldCancel
-        )
-        var lastSearchCursor = searchCursor.searchCursor
-        var items: [MacClippyHistoryEntry] = []
-        items.reserveCapacity(context.limit)
-
-        while items.count < context.limit {
-            guard !shouldCancel() else {
-                return MacClippyHistoryPage(items: [], nextPageToken: nil)
-            }
-            let batchLimit = max(128, context.limit - items.count + 1)
-            let batch = try structuredHistorySearchBatch(
-                context, after: lastSearchCursor, scope: scope,
-                limit: batchLimit, shouldCancel: shouldCancel
+        let scope = try context.map {
+            try historySearchScope($0, reusing: previous?.structuredScope, shouldCancel: shouldCancel)
+        }
+        var cursor = previous?.before
+        var projected: [(entry: MacClippyHistoryEntry, cursor: MacClippyHistoryMatchCursor)] = []
+        while projected.count <= limit {
+            guard !shouldCancel() else { return .init(items: [], nextPageToken: nil) }
+            let count = limit + 1 - projected.count
+            let request = MacClippyHistoryMatchRequest(
+                terms: query.bareTerms, eligible: scope?.recordScope, before: cursor, limit: count
             )
-            let hits = batch.hits
-            guard !hits.isEmpty else { break }
-
-            for (index, hit) in hits.enumerated() {
-                guard !shouldCancel() else {
-                    return MacClippyHistoryPage(items: [], nextPageToken: nil)
-                }
-                guard let entry = batch.entriesByID[hit.id] else { continue }
-                items.append(entry)
-                lastSearchCursor = MacClippySearchCursor(rank: hit.rank, rowID: hit.rowID)
-                guard items.count == context.limit else { continue }
-
-                let hasMoreInBatch = index + 1 < hits.count || hits.count == batchLimit
-                try ensureStructuredSearchRevision(searchCursor.indexRevision, scope: scope)
-                return MacClippyHistoryPage(
-                    items: recencySorted(items),
-                    nextPageToken: hasMoreInBatch
-                        ? .searchCursor(MacClippySearchPageCursor(
-                            indexRevision: searchCursor.indexRevision,
-                            lastRank: lastSearchCursor?.rank,
-                            lastRowID: lastSearchCursor?.rowID,
-                            structuredScope: scope
-                        ))
-                        : nil
-                )
-            }
-
-            if let lastHit = hits.last {
-                lastSearchCursor = MacClippySearchCursor(rank: lastHit.rank, rowID: lastHit.rowID)
-            }
-            guard hits.count == batchLimit else { break }
+            let matches = try searchStore.historyMatches(request, in: clipboardStore, shouldCancel: shouldCancel)
+            let entries = try projectedSearchEntries(matches, context: context, shouldCancel: shouldCancel)
+            projected += matches.compactMap { match in entries[match.cursor.id].map { ($0, match.cursor) } }
+            guard matches.count == count, let last = matches.last else { break }
+            cursor = last.cursor
         }
-
-        try ensureStructuredSearchRevision(searchCursor.indexRevision, scope: scope)
-        return MacClippyHistoryPage(items: recencySorted(items), nextPageToken: nil)
+        guard !shouldCancel() else { return .init(items: [], nextPageToken: nil) }
+        #if DEBUG
+        afterHistorySearchReadForTesting?()
+        #endif
+        guard try searchRevisions() == revision else { throw MacClippyHistoryPageError.searchIndexChanged }
+        let continuation: MacClippyHistoryPageToken? = projected.count > limit
+            ? .searchCursor(.init(
+                indexRevision: revision.index, clipboardRevision: revision.clipboard,
+                query: query, before: projected[limit - 1].cursor, structuredScope: scope
+            ))
+            : nil
+        return .init(items: projected.prefix(limit).map(\.entry), nextPageToken: continuation)
     }
 
-    private func validatedSearchCursor(
-        _ pageToken: MacClippyHistoryPageToken?
-    ) throws -> MacClippySearchPageCursor {
-        let currentRevision = try withStoreLock { try searchStore.indexRevision() }
-        guard let pageToken else {
-            return MacClippySearchPageCursor(indexRevision: currentRevision, lastRank: nil, lastRowID: nil)
-        }
-        guard case let .searchCursor(cursor) = pageToken,
-              cursor.indexRevision == currentRevision else {
-            throw MacClippyHistoryPageError.searchIndexChanged
-        }
-        return cursor
+    private func searchRevisions() throws -> (index: Int64, clipboard: Int64) {
+        try withStoreLock { (try searchStore.indexRevision(), try clipboardStore.recordsRevision()) }
     }
-
-    func ensureSearchRevision(_ revision: Int64) throws {
-        guard try withStoreLock({ try searchStore.indexRevision() }) == revision else {
-            throw MacClippyHistoryPageError.searchIndexChanged
-        }
-    }
-
 }

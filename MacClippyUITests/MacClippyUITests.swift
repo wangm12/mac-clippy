@@ -8,6 +8,50 @@ final class MacClippyUITests: XCTestCase {
         application.terminate()
     }
 
+    func testTypingFindsARecordBeyondTheInitialHistoryPage() throws {
+        continueAfterFailure = false
+        let application = try launchIsolatedApplication()
+        defer { application.terminate() }
+        let prefix = "input" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        // Digits commit directly under both Latin and Pinyin input sources.
+        let query = String(UInt64.random(in: 1_000_000_000...9_999_999_999))
+        let capture = try runFixtureDriver("capture", arguments: ["--token", query, "--text", query])
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(capture.utf8)) as? [String: Any])
+        let response = try XCTUnwrap(json["capture"] as? [String: Any])
+        let recordID = try XCTUnwrap(response["recordID"] as? String)
+        for index in 0..<17 {
+            let token = prefix + String(index)
+            _ = try runFixtureDriver("capture", arguments: ["--token", token, "--text", token])
+        }
+        try showPanel(in: application)
+        let result = application.descendants(matching: .any)
+            .matching(identifier: "clipboard-card-\(recordID)").firstMatch
+        XCTAssertFalse(result.exists)
+        let field = application.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.click()
+        field.typeText(query)
+        XCTAssertTrue(result.waitForExistence(timeout: 5), failureContext(application))
+        XCTAssertTrue(result.isHittable)
+    }
+
+    func testGeneralSettingsShowsDiskAndCleanupUsage() throws {
+        continueAfterFailure = false
+        let application = try launchIsolatedApplication()
+        defer { application.terminate() }
+        try showPanel(in: application)
+        clickOnce("macClippy.settingsButton", offset: .zero, in: application)
+        let settings = application.windows.containing(.any, identifier: "macClippy.settings.sidebar.general").firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        let labels = [
+            "Library on disk", "Unpinned items", "Image payloads (including pinned)", "Unpinned history payloads"
+        ]
+        for label in labels {
+            let title = settings.staticTexts.matching(identifier: label).firstMatch
+            XCTAssertTrue(title.waitForExistence(timeout: 5), "\(label)\n\(settings.debugDescription)")
+        }
+    }
+
     func testNativeInputCanary() throws {
         try exerciseInputCanary(panel: false)
     }
@@ -102,6 +146,9 @@ final class MacClippyUITests: XCTestCase {
         try exerciseNativeNavigation(held: false, hostResponder: true)
     }
 
+}
+
+extension MacClippyUITests {
     private func exerciseNativeNavigation(
         held: Bool, solidBackdrop: Bool = false, panelWidth: Int? = nil,
         reduceMotion: Bool = false, hostResponder: Bool = false
@@ -170,6 +217,10 @@ final class MacClippyUITests: XCTestCase {
     }
 
     private func controlRequest(_ command: String) throws -> String {
+        try runFixtureDriver("request", arguments: ["--control-command", command, "--socket-timeout", "30"])
+    }
+
+    private func runFixtureDriver(_ command: String, arguments: [String]) throws -> String {
         let environment = ProcessInfo.processInfo.environment
         let root = try XCTUnwrap(environment["MACCLIPPY_E2E_ROOT"])
         let runID = try XCTUnwrap(environment["MACCLIPPY_E2E_RUN_ID"])
@@ -177,8 +228,7 @@ final class MacClippyUITests: XCTestCase {
             .deletingLastPathComponent().appendingPathComponent("scripts/e2e/macclippy-phase5.py")
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        process.arguments = [driver.path, "request", "--root", root, "--run-id", runID,
-                             "--control-command", command, "--socket-timeout", "30"]
+        process.arguments = [driver.path, command, "--root", root, "--run-id", runID] + arguments
         let output = Pipe()
         process.standardOutput = output
         process.standardError = output

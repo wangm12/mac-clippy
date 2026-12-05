@@ -319,6 +319,53 @@ final class MacClippyRuntimeBatchTests: XCTestCase {
 }
 
 extension MacClippyRuntimeBatchTests {
+    func testFailedPinboardWriteKeepsEarlierDeletionReplayable() throws {
+        let board = try runtime.createPinboard(name: "Unavailable", color: nil)
+        let blobID = try runtime.blobStore.write(Data([0x8a, 0x4f]))
+        let image = try runtime.clipboardStore.append(.image(blobID: blobID, width: 1, height: 1))
+        _ = try XCTUnwrap(runtime.clipboardStore.beginDeletion(ids: [image.id]))
+        try runtime.databases[2].queue.write { connection in
+            try connection.execute(sql: """
+                CREATE TRIGGER fail_pinboard_write BEFORE UPDATE OF envelope ON macclippy_pinboards BEGIN
+                    SELECT RAISE(ABORT, 'simulated pinboard write failure');
+                END
+                """)
+        }
+        let result = try runtime.pin(recordIDs: [image.id], to: board.id)
+        XCTAssertEqual(result.failedIDs, [image.id])
+        XCTAssertTrue(result.pinnedIDs.isEmpty)
+        XCTAssertTrue(try runtime.pinboardStore.fetch(id: board.id).itemIDs.isEmpty)
+
+        try runtime.replayPendingDeletionsForTest()
+        XCTAssertTrue(try runtime.clipboardStore.metas(for: [image.id]).isEmpty)
+        XCTAssertFalse(try runtime.blobStore.contains(id: blobID))
+        XCTAssertEqual(try runtime.pendingDeletionCountForTest(), 0)
+    }
+
+    func testSingleDuplicateAndShortcutPinsSurviveReplayAndAllowLaterExplicitDelete() throws {
+        let board = try runtime.createPinboard(name: "Keep", color: nil)
+        let single = try runtime.appendTestRecord(.text("single")).id
+        let existing = try runtime.appendTestRecord(.text("already pinned")).id
+        let shortcut = try runtime.appendTestRecord(.text("shortcut")).id
+        let ids = [single, existing, shortcut]
+        try runtime.pin(recordID: existing, to: board.id)
+        _ = try XCTUnwrap(runtime.clipboardStore.beginDeletion(ids: ids))
+
+        try runtime.pin(recordID: single, to: board.id)
+        let duplicate = try runtime.pin(recordIDs: [existing], to: board.id)
+        XCTAssertEqual(duplicate.duplicateIDs, [existing])
+        XCTAssertTrue(duplicate.failedIDs.isEmpty)
+        XCTAssertTrue(try runtime.togglePin(id: shortcut))
+        try runtime.replayPendingDeletionsForTest()
+        XCTAssertEqual(Set(try runtime.clipboardStore.metas(for: ids).map(\.id)), Set(ids))
+        XCTAssertEqual(Set(try runtime.pinboardStore.fetch(id: board.id).itemIDs), Set(ids))
+        XCTAssertEqual(try runtime.pendingDeletionCountForTest(), 0)
+
+        try runtime.delete(id: single)
+        XCTAssertEqual(Set(try runtime.clipboardStore.metas(for: ids).map(\.id)), [existing, shortcut])
+        XCTAssertEqual(Set(try runtime.pinboardStore.fetch(id: board.id).itemIDs), [existing, shortcut])
+    }
+
     func testRestoreShutdownExplicitlyClosesAllStorageQueues() throws {
         let closed = expectation(description: "restore shutdown runs off the main thread")
         let runtimeToClose = runtime!

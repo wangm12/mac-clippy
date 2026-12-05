@@ -233,11 +233,7 @@ extension MacClippyDockView {
         payloadCache: MacClippyCardDragPayloadCache,
         on provider: NSItemProvider
     ) {
-        // NSItemProvider represents one dragged item. Registering each URL on
-        // the same provider makes same-extension files overwrite one another
-        // and makes different extensions look like alternate formats of one
-        // file. Use the first file consistently until the source creates one
-        // provider per native dragging item.
+        // Multi-file cards start a native session with one dragging item per URL.
         guard let url = urls.first else { return }
         let typeIdentifier = UTType(filenameExtension: url.pathExtension)?.identifier
             ?? UTType.data.identifier
@@ -266,4 +262,77 @@ extension MacClippyDockView {
         }
     }
 
+}
+
+struct MacClippyFileCardDragSource: NSViewRepresentable {
+    let recordID: RecordID
+    let urls: [URL]
+    let onClick: (Int, NSEvent.ModifierFlags) -> Void
+
+    func makeNSView(context: Context) -> MacClippyFileCardDragView {
+        MacClippyFileCardDragView()
+    }
+
+    func updateNSView(_ view: MacClippyFileCardDragView, context: Context) {
+        view.recordID = recordID
+        view.urls = urls
+        view.onClick = onClick
+    }
+}
+
+final class MacClippyFileCardDragView: NSView, NSDraggingSource {
+    var recordID: RecordID?
+    var urls: [URL] = []
+    var onClick: ((Int, NSEvent.ModifierFlags) -> Void)?
+    private var mouseDownLocation: NSPoint?
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let event = NSApp.currentEvent, event.type == .leftMouseDown,
+              !event.modifierFlags.contains(.control) else { return nil }
+        return super.hitTest(point)
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        mouseDownLocation = event.locationInWindow
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard mouseDownLocation != nil else { return }
+        mouseDownLocation = nil
+        if bounds.contains(convert(event.locationInWindow, from: nil)) {
+            onClick?(event.clickCount, event.modifierFlags)
+        }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let start = mouseDownLocation, let recordID else { return }
+        let point = event.locationInWindow
+        guard hypot(point.x - start.x, point.y - start.y) >= 4 else { return }
+        mouseDownLocation = nil
+        let items = Self.draggingItems(recordID: recordID, urls: urls, origin: convert(point, from: nil))
+        let session = beginDraggingSession(with: items, event: event, source: self)
+        session.draggingFormation = .stack
+    }
+
+    static func draggingItems(recordID: RecordID, urls: [URL], origin: NSPoint) -> [NSDraggingItem] {
+        let icon = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil)
+        return urls.enumerated().map { index, url in
+            let writer = NSPasteboardItem()
+            writer.setString(url.absoluteString, forType: .fileURL)
+            if index == 0 {
+                writer.setString(recordID.rawValue, forType: .init(MacClippyCardDragPolicy.recordTypeIdentifier))
+            }
+            let item = NSDraggingItem(pasteboardWriter: writer)
+            item.setDraggingFrame(NSRect(origin: origin, size: NSSize(width: 32, height: 32)), contents: icon)
+            return item
+        }
+    }
+
+    func draggingSession(
+        _ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext
+    ) -> NSDragOperation {
+        .copy
+    }
 }

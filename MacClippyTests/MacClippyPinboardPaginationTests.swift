@@ -115,6 +115,52 @@ final class MacClippyPinboardPaginationTests: XCTestCase {
         XCTAssertNil(fallback.nextPageToken)
     }
 
+}
+
+extension MacClippyPinboardPaginationTests {
+    @MainActor
+    func testOpeningHistoryWhileTypingKeepsCatalogAndLoadsOnlyTheSelectedContent() throws {
+        let record = try runtime.appendTestRecord(.text("olderoffscreen"))
+        try runtime.searchStore.upsert(id: record.id, text: "olderoffscreen")
+        let board = try runtime.createPinboard(name: "Inbox", color: nil)
+        try runtime.pin(recordID: record.id, to: board.id)
+        let other = try runtime.createPinboard(name: "Other", color: nil)
+        try runtime.pin(recordID: record.id, to: other.id)
+        let snippet = try runtime.createSnippet(name: "Example", trigger: nil, body: "A saved snippet")
+        for index in 0..<24 { _ = try runtime.appendTestRecord(.text("newer \(index)")) }
+
+        let model = MacClippyDockModel(runtime: runtime)
+        model.beginSession()
+        model.workQueue.suspend()
+        defer { model.endSession() }
+        model.reload()
+        wait { model.historyItems.count == 16 }
+        XCTAssertEqual(model.historyItems.count, 16)
+        XCTAssertFalse(model.historyItems.contains { $0.id == record.id })
+        XCTAssertTrue(model.pinboards.isEmpty)
+        XCTAssertTrue(model.snippets.isEmpty)
+        model.query = "没有匹配的词"
+        model.query = "olderoffscreen"
+        wait { model.historyQuery == "olderoffscreen" }
+        XCTAssertEqual(model.visibleItems.map(\.id), [record.id])
+        model.workQueue.resume()
+        wait { model.pinboards.count == 2 }
+        XCTAssertTrue(model.pinboards.allSatisfy { $0.items.isEmpty })
+        XCTAssertTrue(model.snippets.isEmpty)
+        model.query = ""
+        model.selectTab(.pinboard(board.id))
+        wait { model.visibleItems.map(\.id) == [record.id] }
+        XCTAssertEqual(model.focusedItem?.id, record.id)
+        XCTAssertTrue(model.pinboards.first { $0.id == other.id }?.items.isEmpty == true)
+        XCTAssertTrue(model.snippets.isEmpty)
+        model.selectTab(.snippets)
+        wait { model.visibleSnippets.map(\.id) == [snippet.id] }
+        XCTAssertEqual(model.focusedSnippet?.id, snippet.id)
+        model.selectTab(.history)
+        wait { model.historyQuery.isEmpty }
+        XCTAssertEqual(model.visibleItems.count, 16)
+    }
+
     @MainActor
     func testDockPinboardLoadMoreUsesMemberOffsetPastMissingMembers() throws {
         let board = try runtime.createPinboard(name: "Dock sparse", color: nil)
@@ -133,10 +179,12 @@ final class MacClippyPinboardPaginationTests: XCTestCase {
         let model = MacClippyDockModel(runtime: runtime)
         model.beginSession()
         model.reload()
+        wait { model.pinboards.contains(where: { $0.id == board.id }) }
+        XCTAssertTrue(model.pinboards.first(where: { $0.id == board.id })?.items.isEmpty == true)
+        model.selectTab(.pinboard(board.id))
         wait {
             model.pinboards.first(where: { $0.id == board.id })?.items.count == 64
         }
-        model.selectTab(.pinboard(board.id))
         let firstPage = try XCTUnwrap(model.pinboards.first(where: { $0.id == board.id }))
         XCTAssertEqual(firstPage.items.map(\.id), Array(liveIDs.prefix(64)))
         XCTAssertNotNil(firstPage.nextPageToken)
@@ -164,10 +212,12 @@ final class MacClippyPinboardPaginationTests: XCTestCase {
         let model = MacClippyDockModel(runtime: runtime)
         model.beginSession()
         model.reload()
+        wait { model.pinboards.contains(where: { $0.id == board.id }) }
+        XCTAssertTrue(model.pinboards.first(where: { $0.id == board.id })?.items.isEmpty == true)
+        model.selectTab(.pinboard(board.id))
         wait {
             model.pinboards.first(where: { $0.id == board.id })?.items.count == 64
         }
-        model.selectTab(.pinboard(board.id))
         let firstPage = try XCTUnwrap(model.pinboards.first(where: { $0.id == board.id }))
         XCTAssertNotNil(firstPage.nextPageToken)
 
@@ -250,11 +300,13 @@ final class MacClippyPinboardPaginationTests: XCTestCase {
         let model = MacClippyDockModel(runtime: runtime)
         model.beginSession()
         model.reload()
+        wait { model.pinboards.contains(where: { $0.id == board.id }) }
+        XCTAssertTrue(model.pinboards.first(where: { $0.id == board.id })?.items.isEmpty == true)
+        model.selectTab(.pinboard(board.id))
         wait {
             model.pinboards.first(where: { $0.id == board.id })?.items.count == 1
                 && model.historyItems.count == 9
         }
-        model.selectTab(.pinboard(board.id))
         let pinboardIDs = model.pinboards.first(where: { $0.id == board.id })?.items.map(\.id)
 
         model.restartHistoryQuery()

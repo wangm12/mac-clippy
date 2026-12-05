@@ -7,11 +7,14 @@ import SwiftUI
 extension MacClippyDockModel {
     func selectTab(_ tab: MacClippyDockTab) {
         guard tab != selectedTab else { return }
+        reloadTask?.cancel()
+        if selectedTab == .history { reloadCancellationToken?.cancel() }
         let wasSnippets = selectedTab == .snippets
         let parsed = MacClippySearchGrammar.parse(query)
         if tab == .snippets { historySearchClauses = parsed.clauses }
         invalidateAllSelectionScope()
         selectedTab = tab
+        pinboardItemPageRetryToken = nil
         if tab == .snippets {
             query = MacClippySearchWorkflowPolicy.keywords(in: query)
         } else if wasSnippets {
@@ -26,8 +29,8 @@ extension MacClippyDockModel {
         } else {
             resetPinboardSearchState()
         }
-        if tab == .history,
-           !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if tab == .snippets { loadSnippetsIfNeeded() }
+        if tab == .history {
             scheduleReload()
         }
         // Clearing the selection on a tab switch keeps the multi-select surface
@@ -38,122 +41,6 @@ extension MacClippyDockModel {
             scheduleSnippetFilter()
         }
         recomputeDedupRuns()
-    }
-
-    func loadMorePinboardIfNeeded(after itemID: RecordID) {
-        guard case let .pinboard(pinboardID) = selectedTab,
-              let boardIndex = pinboards.firstIndex(where: { $0.id == pinboardID }) else { return }
-        let board = pinboards[boardIndex]
-        guard board.items.last?.id == itemID,
-              board.nextPageToken != nil,
-              pinboardLoadingIDs.insert(pinboardID).inserted else { return }
-        loadPinboardItemsPage(pinboardID: pinboardID, pageToken: board.nextPageToken)
-    }
-
-    func retryPinboardItemPage() {
-        guard case let .pinboard(pinboardID) = selectedTab,
-              pinboardItemPageRetryToken != nil,
-              pinboardLoadingIDs.insert(pinboardID).inserted else { return }
-        clearPageError()
-        loadPinboardItemsPage(pinboardID: pinboardID, pageToken: pinboardItemPageRetryToken)
-    }
-
-    func retryCurrentPage() {
-        switch selectedTab {
-        case .history:
-            retryHistoryPage()
-        case .snippets:
-            break
-        case .pinboard:
-            if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                retryPinboardItemPage()
-            } else {
-                retryPinboardSearchPage()
-            }
-        }
-    }
-
-    private func loadPinboardItemsPage(
-        pinboardID: RecordID,
-        pageToken: MacClippyPinboardSearchPageToken?,
-        reset: Bool = false
-    ) {
-        pinboardItemPageRetryToken = reset ? nil : pageToken
-        let session = sessionGeneration
-        let loadGeneration = pinboardLoadGeneration
-        let runtimeReference = runtime
-        workQueue.async { [weak self, runtimeReference] in
-            let result = Result {
-                try runtimeReference.pinboardItemsPage(
-                    pinboardID: pinboardID,
-                    pageToken: pageToken
-                )
-            }
-            MacClippyMainHop.async { [weak self] in
-                guard let self else { return }
-                guard self.sessionGeneration == session,
-                      self.pinboardLoadGeneration == loadGeneration else { return }
-                self.pinboardLoadingIDs.remove(pinboardID)
-                guard
-                    case .pinboard(pinboardID) = self.selectedTab,
-                    self.pinboards.contains(where: { $0.id == pinboardID }) else { return }
-                switch result {
-                case let .success(page):
-                    self.applyPinboardItemsPage(
-                        page,
-                        pinboardID: pinboardID,
-                        pageToken: pageToken,
-                        reset: reset
-                    )
-                case let .failure(error):
-                    if error is MacClippyPinboardSearchPageError {
-                        self.restartPinboardItemQuery(pinboardID: pinboardID)
-                        return
-                    }
-                    self.pageError = MacClippyUserFacingError.message(
-                        for: error,
-                        fallback: MacClippyUserFacingError.historyLoad
-                    )
-                }
-            }
-        }
-    }
-
-    private func applyPinboardItemsPage(
-        _ page: MacClippyPinboardSearchPage,
-        pinboardID: RecordID,
-        pageToken: MacClippyPinboardSearchPageToken?,
-        reset: Bool = false
-    ) {
-        guard let currentIndex = pinboards.firstIndex(where: { $0.id == pinboardID }) else { return }
-        clearPageError()
-        let current = pinboards[currentIndex]
-        let sourceItems = reset ? [] : current.items
-        let existingIDs = Set(sourceItems.map(\.id))
-        let additions = page.items.filter { !existingIDs.contains($0.id) }
-        pinboards[currentIndex] = MacClippyPinboardEntry(
-            board: current.board,
-            items: sourceItems + additions,
-            itemCount: current.itemCount,
-            nextPageToken: page.nextPageToken
-        )
-        if additions.isEmpty,
-           let nextToken = page.nextPageToken,
-           nextToken.memberOffset > (pageToken?.memberOffset ?? -1) {
-            guard pinboardLoadingIDs.insert(pinboardID).inserted else { return }
-            loadPinboardItemsPage(pinboardID: pinboardID, pageToken: nextToken)
-            return
-        }
-        pinboardItemPageRetryToken = nil
-        rebindSelection()
-        recomputeDedupRuns()
-    }
-
-    private func restartPinboardItemQuery(pinboardID: RecordID) {
-        pinboardItemPageRetryToken = nil
-        clearPageError()
-        guard pinboardLoadingIDs.insert(pinboardID).inserted else { return }
-        loadPinboardItemsPage(pinboardID: pinboardID, pageToken: nil, reset: true)
     }
 
     /// Recompute the consecutive-duplicate run counts for the current visible
@@ -378,6 +265,9 @@ extension MacClippyDockModel {
     func endSession(resetCaches: Bool = true) {
         beginUserOperation()
         invalidateAllSelectionScope()
+        reloadTask?.cancel()
+        reloadCancellationToken?.cancel()
+        resetPinboardSearchState()
         historyLoadWorkItem?.cancel()
         historyLoadCancellationToken?.cancel()
         historyLoadWorkItem = nil

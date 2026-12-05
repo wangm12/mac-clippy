@@ -280,7 +280,7 @@ public final class MacClippyDatabase {
         }
     }
 
-    private func beginIndependentReader() throws -> MacClippyDatabaseReaderLease {
+    func beginIndependentReader() throws -> MacClippyDatabaseReaderLease {
         healthReaderCondition.lock()
         defer { healthReaderCondition.unlock() }
         guard !refusesIndependentReaders else {
@@ -322,7 +322,7 @@ public final class MacClippyDatabase {
         )
     }
 
-    private var isInMemoryDatabase: Bool {
+    var isInMemoryDatabase: Bool {
         url.path == ":memory:" || url.lastPathComponent == ":memory:"
     }
 

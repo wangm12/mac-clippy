@@ -23,11 +23,11 @@ final class MacClippySettingsWindowCoordinator: NSObject, NSWindowDelegate {
     private var fallbackHostingView: NSView?
     private var retiringWindows: [NSWindow] = []
     private var shouldBringRegisteredWindowToFront = false
-    private var defaultsProvider: MacClippySettingsDefaultsProvider?
+    private weak var appDelegate: AppDelegate?
     private(set) var lastBroughtToFrontWindow: NSWindow?
 
-    func configureDefaultsProvider(_ provider: MacClippySettingsDefaultsProvider) {
-        defaultsProvider = provider
+    func configure(with appDelegate: AppDelegate) {
+        self.appDelegate = appDelegate
     }
 
     func register(_ window: NSWindow) {
@@ -109,9 +109,9 @@ final class MacClippySettingsWindowCoordinator: NSObject, NSWindowDelegate {
         if isRunningUnderXCTest {
             return AnyView(Color.clear)
         }
-        guard let defaultsProvider else { return AnyView(Color.clear) }
+        guard let appDelegate else { return AnyView(Color.clear) }
         return AnyView(
-            MacClippySettingsDefaultsHost(provider: defaultsProvider)
+            MacClippySettingsDefaultsHost(delegate: appDelegate)
                 .environment(\.macClippyShouldRegisterSettingsWindow, false)
         )
     }
@@ -184,7 +184,7 @@ final class SettingsConfigurationView: NSView {
         guard let toolbar = window.toolbar else { return }
         let hiddenIDs: Set<NSToolbarItem.Identifier> = [
             .toggleSidebar,
-            .sidebarTrackingSeparator,
+            .sidebarTrackingSeparator
         ]
         let indices = toolbar.items.enumerated().compactMap { index, item in
             hiddenIDs.contains(item.itemIdentifier) ? index : nil

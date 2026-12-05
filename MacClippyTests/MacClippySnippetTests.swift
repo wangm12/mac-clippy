@@ -28,6 +28,21 @@ final class MacClippySnippetTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testStartupPrimesOnlyExpansionTriggersBeforeOpeningSnippets() throws {
+        let active = try runtime.createSnippet(name: "Shortcut", trigger: ";go", body: "Expanded")
+        let manual = try runtime.createSnippet(name: "Manual", trigger: nil, body: "Use from panel")
+        runtime.closeForTesting()
+        runtime = try MacClippyRuntime(paths: MacClippyPaths(rootURL: tempRoot), enableSnippetExpansion: false)
+        let dock = MacClippyDockModel(runtime: runtime)
+        XCTAssertEqual(try runtime.snippetStore.listForExpansion().map(\.id), [active.id])
+        XCTAssertEqual(runtime.snippetLookupSnapshot.body(for: ";go"), "Expanded")
+        XCTAssertTrue(dock.snippets.isEmpty)
+        dock.selectTab(.snippets)
+        MacClippyTestWait.until({ dock.visibleSnippets.count == 2 }, failOnTimeout: true)
+        XCTAssertEqual(Set(dock.visibleSnippets.map(\.id)), Set([active.id, manual.id]))
+    }
+
     func testCreateSnippetFromTextRecordUsesFirstLineAsName() throws {
         let record = try runtime.appendTestRecord(.text("First line\nSecond line"))
 

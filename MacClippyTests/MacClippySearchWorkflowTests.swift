@@ -288,3 +288,27 @@ extension MacClippySearchWorkflowTests {
         XCTAssertEqual(opened, 1, "Settings must not depend on casting SwiftUI's NSApplication delegate")
     }
 }
+
+extension MacClippySearchWorkflowTests {
+    @MainActor
+    func testTypingAndEditingSourceFilterPreservesOnlyTheFiltersChosenOutsideTheField() {
+        let model = MacClippyDockModel(runtime: runtime)
+        model.appendSearchFilter(token: "type:text")
+        var field = ""
+        for character in "app:Safari invoice" {
+            field.append(character)
+            model.commitSearchFieldText(field)
+            XCTAssertEqual(model.displayedSearchText, field.trimmingCharacters(in: .whitespaces))
+        }
+        let parsed = MacClippySearchGrammar.parse(model.query)
+        XCTAssertEqual(parsed.bareTerms, ["invoice"])
+        XCTAssertEqual(Set(model.searchFilterChips.map(\.token)), ["app:Safari", "type:text"])
+        model.commitSearchFieldText("app:Finder")
+        XCTAssertEqual(Set(model.searchFilterChips.map(\.token)), ["app:Finder", "type:text"])
+        model.appendSearchFilter(token: "has:ocr")
+        XCTAssertEqual(model.displayedSearchText, "")
+        model.commitSearchFieldText("receipt")
+        XCTAssertEqual(model.displayedSearchText, "receipt")
+        XCTAssertEqual(Set(model.searchFilterChips.map(\.token)), ["app:Finder", "type:text", "has:ocr"])
+    }
+}

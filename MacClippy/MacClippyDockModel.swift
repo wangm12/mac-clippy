@@ -47,9 +47,13 @@ final class MacClippyNotificationToken: @unchecked Sendable {
 
 @MainActor
 final class MacClippyDockModel: ObservableObject {
+    // Native edits keep the filters which were already hidden when typing began.
+    var searchFieldPreservedTokens: Set<String>?
     @Published var query = "" {
         didSet {
+            searchFieldPreservedTokens = nil
             guard oldValue != query else { return }
+            if selectedTab == .history { reloadCancellationToken?.cancel() }
             applySearchQuery(query)
             if !selection.isEmpty || allSelectedRecordIDs != nil || !selectionIsReady {
                 invalidateAllSelectionScope()
@@ -77,6 +81,9 @@ final class MacClippyDockModel: ObservableObject {
 
     @Published var historyItems: [MacClippyHistoryEntry] = []
     @Published var snippets: [MacClippySnippetEntry] = []
+    @Published var isLoadingSnippets = false
+    var snippetsNeedReload = true
+    var snippetLoadRequestID: UInt = 0
     var snippetUpdateHandler: (@MainActor (RecordID) -> Void)?
     @Published var filteredSnippets: [MacClippySnippetEntry] = []
     @Published var selectedSnippetFolder: String?
@@ -159,6 +166,7 @@ final class MacClippyDockModel: ObservableObject {
     @Published var isPreviewVisible = false
     @Published var actionFeedback: MacClippyDockActionFeedback?
     var actionToastHandler: (@MainActor (MacClippyDockActionFeedback) -> Void)?
+    var finishHiddenQueueSession: (@MainActor () -> Void)?
     @Published var captureStatus = MacClippyCaptureStatus()
     var captureStatusObserver: MacClippyNotificationToken?
     @Published var queuePasteProgress: (done: Int, total: Int)?
@@ -171,7 +179,9 @@ final class MacClippyDockModel: ObservableObject {
     @Published var isFilterPopoverPresented = false
     @Published var searchFocusRequest = 0
     @Published var searchFocusIsRequested = false
-    @Published var searchQueryProgrammaticWriteToken = 0
+    @Published var searchQueryProgrammaticWriteToken = 0 {
+        didSet { searchFieldPreservedTokens = nil }
+    }
     // Picker-mode typing writes `query` before the search field becomes first
     // responder. Stay false until a real key / non-empty field edit or an
     // explicit clear so a remounted AppKit field cannot wipe that character.
@@ -210,7 +220,7 @@ final class MacClippyDockModel: ObservableObject {
     var displayedSearchText: String {
         MacClippyDockSearchQueryWritePolicy.displayedSearchText(
             committedQuery: query,
-            excludingTokens: Set(searchFilterChips.map(\.token))
+            excludingTokens: hiddenSearchFilterTokens
         )
     }
     let workQueue = DispatchQueue(label: "com.macallyouneed.macclippy.dock", qos: .userInitiated)
@@ -274,17 +284,11 @@ final class MacClippyDockModel: ObservableObject {
     // save in the current dock session may publish feedback or trigger a reload.
     var nameOperationGeneration: UInt = 0
     var modalPresentationToken: UInt = 0
-    var pinboardLoadingIDs: Set<RecordID> = []
+    @Published var pinboardLoadingIDs: Set<RecordID> = []
     var pinboardLoadGeneration: UInt = 0
     var pinboardItemPageRetryToken: MacClippyPinboardSearchPageToken?
     var queuePasteCancellationToken: MacClippyCancellationToken?
     var sideEffectGate: MacClippyPasteInjectionGate?
-
-    struct Snapshot {
-        let history: MacClippyHistoryPage
-        let snippets: [MacClippySnippetEntry]?
-        let pinboards: [MacClippyPinboardEntry]?
-    }
 
     struct VisibleItemsFilterCache {
         var query: String

@@ -290,12 +290,13 @@ final class MacClippySearchGrammarIntegrationTests: XCTestCase {
 
         let model = MacClippyDockModel(runtime: runtime)
         model.reload()
-        // Wait for the pinboard and its items to be loaded.
+        wait { model.pinboards.contains(where: { $0.id == board.id }) }
+        XCTAssertTrue(model.pinboards.first(where: { $0.id == board.id })?.items.isEmpty == true)
+        model.selectTab(.pinboard(board.id))
         wait {
             model.pinboards.contains(where: { $0.id == board.id })
                 && model.pinboards.first(where: { $0.id == board.id })?.items.count == 2
         }
-        model.selectTab(.pinboard(board.id))
 
         // Apply a structured query; the Dock now performs a bounded Runtime
         // query so matches outside the initially loaded page are included.
@@ -319,11 +320,13 @@ final class MacClippySearchGrammarIntegrationTests: XCTestCase {
 
         let model = MacClippyDockModel(runtime: runtime)
         model.reload()
+        wait { model.pinboards.contains(where: { $0.id == board.id }) }
+        XCTAssertTrue(model.pinboards.first(where: { $0.id == board.id })?.items.isEmpty == true)
+        model.selectTab(.pinboard(board.id))
         wait {
             model.pinboards.contains(where: { $0.id == board.id })
                 && model.pinboards.first(where: { $0.id == board.id })?.items.count == 2
         }
-        model.selectTab(.pinboard(board.id))
         model.query = "alpha"
 
         // Bare-only pinboard filter preserves the existing substring behavior.
@@ -343,10 +346,12 @@ final class MacClippySearchGrammarIntegrationTests: XCTestCase {
 
         let model = MacClippyDockModel(runtime: runtime)
         model.reload()
+        wait { model.pinboards.contains(where: { $0.id == board.id }) }
+        XCTAssertTrue(model.pinboards.first(where: { $0.id == board.id })?.items.isEmpty == true)
+        model.selectTab(.pinboard(board.id))
         wait {
             model.pinboards.first(where: { $0.id == board.id })?.items.count == 64
         }
-        model.selectTab(.pinboard(board.id))
         model.query = "needle beyond first page"
 
         wait { model.visibleItems.map(\.id) == [records[69].id] }

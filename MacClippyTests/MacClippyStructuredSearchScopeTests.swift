@@ -55,6 +55,77 @@ final class MacClippyStructuredSearchScopeTests: XCTestCase {
         XCTAssertTrue(try runtime.historyPage(limit: 16, query: "世界 app:missing").items.isEmpty)
     }
 
+    func testCJKMissAllowsIndexedCaptureWhileScanIsInProgressAndCancelsCleanly() throws {
+        let runtime = try XCTUnwrap(runtime)
+        for index in 0..<320 {
+            let text = "中文数据库夹具 \(index)"
+            let item = try runtime.appendTestRecord(.text(text))
+            try runtime.searchStore.upsert(id: item.id, text: text)
+        }
+        let scanStarted = DispatchSemaphore(value: 0)
+        let captureFinished = DispatchSemaphore(value: 0)
+        let capture = expectation(description: "captured and indexed")
+        DispatchQueue.global().async {
+            defer { captureFinished.signal(); capture.fulfill() }
+            guard scanStarted.wait(timeout: .now() + 3) == .success else {
+                return XCTFail("The substring scan never started")
+            }
+            do {
+                let item = try runtime.appendTestRecord(.text("并发采集"))
+                try runtime.searchStore.upsert(id: item.id, text: "并发采集")
+            } catch { XCTFail("Concurrent capture failed: \(error)") }
+        }
+        var checks = 0
+        let matches = try runtime.searchStore.historyMatches(
+            .init(terms: ["从未出现"], limit: 16), in: runtime.clipboardStore
+        ) {
+            checks += 1
+            // The entry check precedes SQL. Subsequent checks run inside SQLite's progress handler.
+            if checks == 2 {
+                scanStarted.signal()
+                XCTAssertEqual(captureFinished.wait(timeout: .now() + 3), .success)
+            }
+            return checks >= 2
+        }
+        wait(for: [capture], timeout: 4)
+        XCTAssertTrue(matches.isEmpty)
+        XCTAssertGreaterThanOrEqual(checks, 2)
+        XCTAssertEqual(try runtime.historyPage(limit: 16, query: "并发采集").items.count, 1)
+    }
+
+    @MainActor
+    func testTypingBeforeFirstPageAndConcurrentCapturePublishLatestResults() throws {
+        let runtime = try XCTUnwrap(runtime)
+        let first = try runtime.appendTestRecord(.text("earlyquery"))
+        try runtime.searchStore.upsert(id: first.id, text: "earlyquery")
+        let board = try runtime.createPinboard(name: "Sidebar", color: nil)
+        let model = MacClippyDockModel(runtime: runtime)
+        MacClippyMainHop.setCaptureForTesting(true)
+        model.beginSession()
+        defer { model.endSession() }
+
+        // Pause the first read to type two different queries before anything can render.
+        model.reloadQueue.suspend()
+        model.reload()
+        model.query = "replaced"
+        model.query = "earlyquery"
+        runtime.afterHistorySearchReadForTesting = {
+            runtime.afterHistorySearchReadForTesting = nil
+            do {
+                let second = try runtime.appendTestRecord(.text("earlyquery concurrent"))
+                try runtime.searchStore.upsert(id: second.id, text: "earlyquery concurrent")
+            } catch { XCTFail("Could not commit the concurrent fixture: \(error)") }
+        }
+        model.reloadQueue.resume()
+        MacClippyTestWait.until({
+            model.historyQuery == "earlyquery" && model.visibleItems.count == 2 && model.pinboards.first?.id == board.id
+        }, failOnTimeout: true)
+        XCTAssertNil(model.historyLoadError)
+        XCTAssertNil(model.pageError)
+        XCTAssertEqual(model.visibleItems.last?.id, first.id)
+        XCTAssertEqual(model.focusedItem?.id, model.visibleItems.first?.id)
+    }
+
     func testCancelledScopeBuildReturnsNoPartialSearchResults() throws {
         let record = try runtime.appendTestRecord(.text("common text"))
         try runtime.searchStore.upsert(id: record.id, text: record.preview)

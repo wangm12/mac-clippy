@@ -36,6 +36,12 @@ final class MacClippyAttachmentRetentionSafetyTests: XCTestCase {
         try search.upsert(id: second.id, text: "legacy survivor")
         try search.upsert(id: captured.id, text: "new capture")
 
+        let usage = try XCTUnwrap(RetentionPolicy.libraryPayloadUsage(store: store, blobs: blobs) { [first.id] })
+        let expected = try store.storageFootprint(for: second.id).inlineBytes
+            + store.storageFootprint(for: captured.id).inlineBytes + blobs.byteSizeChecked(id: survivingBlob)
+        XCTAssertEqual(usage.unprotectedHistory.itemCount, 2)
+        XCTAssertEqual(usage.unprotectedHistory.payloadBytes, Int64(expected))
+
         try RetentionPolicy(maxItems: 2).enforce(store: store, blobs: blobs, search: search)
 
         XCTAssertTrue(try store.metas(for: [first.id]).isEmpty)
@@ -74,6 +80,32 @@ final class MacClippyAttachmentRetentionSafetyTests: XCTestCase {
             )
             XCTAssertEqual(try store.metas(for: [item.id]).map(\.id), [item.id])
         }
+    }
+
+    func testPinnedLegacyImageIsMeasuredBeforeItsBlobIndexIsBackfilled() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let key = SymmetricKey(data: Data(repeating: 0x13, count: 32))
+        let database = try MacClippyDatabase(inMemory: true)
+        let store = try clipboardStore(database: database, key: key)
+        let blobs = try BlobStore(rootURL: root, key: key)
+        let blob = try blobs.write(Data(repeating: 0x24, count: 128))
+        let image = ClipboardRecord.image(blobID: blob, width: 1, height: 1)
+        let item = try store.append(image)
+        let legacy = try MacClippyCipher.seal(JSONEncoder().encode(image), with: key)
+        try database.queue.write { connection in
+            try connection.execute(sql: """
+                UPDATE clipboard_records SET envelope = ?, primary_blob_id = NULL, representation_refs_auth = NULL,
+                blob_references_verified = 0 WHERE id = ?
+                """, arguments: [legacy.combined, item.id.rawValue])
+        }
+
+        let usage = try XCTUnwrap(RetentionPolicy.libraryPayloadUsage(store: store, blobs: blobs) { [item.id] })
+
+        XCTAssertEqual(usage.itemCount, 1)
+        XCTAssertEqual(usage.unprotectedHistory, .init(itemCount: 0, payloadBytes: 0))
+        XCTAssertEqual(usage.imageBytes, Int64(try blobs.byteSizeChecked(id: blob)))
+        XCTAssertEqual(try verifiedMarker(for: item.id, in: database), 0)
     }
 
     func testDeleteRepresentationsRefreshesRosterAndRejectsWrongKey() throws {

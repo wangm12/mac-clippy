@@ -317,7 +317,7 @@ extension MacClippySearchStore {
         sql += ")"
     }
 
-    private static func substringSnippet(_ content: String, terms: [String]) -> String {
+    static func substringSnippet(_ content: String, terms: [String]) -> String {
         let haystack = content
         let needle = terms.first { MacClippySearchQuery.containsCJK($0) } ?? terms.first ?? ""
         guard !needle.isEmpty,

@@ -1584,8 +1584,10 @@ def timed_request(
     if not isinstance(app_elapsed_ms, (int, float)):
         app_elapsed_ms = response.get("elapsedMilliseconds")
     ipc_overhead_ms = None
-    if isinstance(app_elapsed_ms, (int, float)):
-        ipc_overhead_ms = max(0.0, driver_elapsed_ms - float(app_elapsed_ms))
+    accepted_ns = response.get("ipcAcceptedAtUptimeNanoseconds")
+    completed_ns = response.get("completedAtUptimeNanoseconds")
+    if isinstance(accepted_ns, int) and isinstance(completed_ns, int):
+        ipc_overhead_ms = max(0.0, driver_elapsed_ms - (completed_ns - accepted_ns) / 1_000_000)
     return response, {
         "schemaVersion": 1,
         "recordType": "sample",
@@ -1828,6 +1830,7 @@ def run_interactive_performance(
                 "visible_app_search",
                 "search-ui",
                 query=query,
+                recordID=next(iter(required_ids)) if query_class == "rare-old-hit" else None,
                 timeoutSeconds=90,
             )
             visible_contract = QueryContract(
@@ -1849,6 +1852,10 @@ def run_interactive_performance(
                 "databaseExpectedResultCount": expected_count,
                 "visibleHistoryPageSize": 16,
                 "requiredRecordIDsPresent": True,
+                "requiredHitOutsideInitialPage": query_class == "rare-old-hit",
+                "firstKeyToRenderedResultMS": response["elapsedMilliseconds"],
+                "lastKeyToRenderedResultMS": response["uiLatencyMilliseconds"],
+                "searchExecutionLayer": "AppKit key events, field editor, production debounce, rendered result",
                 "presentableUI": response.get("panelVisible") is True,
             })
             record_sample(sample)
@@ -3792,6 +3799,7 @@ def command_request(args: argparse.Namespace) -> dict[str, Any]:
         "text": args.text,
         "format": args.format,
         "query": args.query,
+        "recordID": args.record_id,
         "timeoutSeconds": args.timeout_seconds,
         "limit": args.limit,
         "cycles": args.cycles,
@@ -3858,6 +3866,7 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
     )
     request.add_argument("--token")
+    request.add_argument("--record-id", help="for search-ui, require this result outside the initial history page")
     request.add_argument("--text")
     request.add_argument("--format", help="capture format name or stored representation UTI, depending on command")
     request.add_argument("--payload-kind", choices=["text", "html", "rtf", "image", "files"])

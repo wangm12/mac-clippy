@@ -85,7 +85,8 @@ public struct MacClippyRetentionPolicy: Sendable {
             search: search,
             protectedIDs: PinboardStore.protectedIDs(from: pinboards),
             now: now,
-            shouldContinue: shouldContinue
+            shouldContinue: shouldContinue,
+            protectedIDsProvider: { try PinboardStore.protectedIDs(from: pinboards) }
         )
     }
 
@@ -99,47 +100,44 @@ public struct MacClippyRetentionPolicy: Sendable {
         protectedIDsProvider: (() throws -> Set<RecordID>)? = nil
     ) throws {
         guard let cap = maxItems else { return }
-        guard shouldContinue() else { return }
-        let normalizedCap = max(0, cap)
-        var unprotectedCount = 0
-        try Self.scanMetadataPagesOldest(store: store, shouldContinue: shouldContinue) { page in
-            unprotectedCount += page.reduce(into: 0) { count, meta in
-                if !protectedIDs.contains(meta.id) { count += 1 }
-            }
-            return false
-        }
-        guard shouldContinue(), unprotectedCount > normalizedCap else { return }
+        try MacClippyRetentionBudget.enforce(
+            store: store, protectedIDs: protectedIDs, provider: protectedIDsProvider, shouldContinue: shouldContinue
+        ) { budget in
+            let normalizedCap = max(0, cap)
+            let unprotectedCount = try store.unprotectedRecordCount(excluding: budget.protectedIDs)
+            guard shouldContinue(), unprotectedCount > normalizedCap else { return }
 
-        var remaining = unprotectedCount
-        var madeProgress = true
-        while remaining > normalizedCap, madeProgress, shouldContinue() {
-            madeProgress = false
-            try Self.scanMetadataPagesOldest(store: store, shouldContinue: shouldContinue) { page in
-                let candidates = page.filter { !protectedIDs.contains($0.id) }
-                var candidateIndex = 0
-                while remaining > normalizedCap, candidateIndex < candidates.count {
-                    let needed = remaining - normalizedCap
-                    let batch = Array(candidates[candidateIndex...].prefix(needed))
-                    candidateIndex += batch.count
-                    let ids = batch.map(\.id)
-                    let expectedModified = Dictionary(uniqueKeysWithValues: batch.map { ($0.id, $0.modified) })
-                    let deletion = try Self.deleteRecords(
-                        ids,
-                        store: store,
-                        blobs: blobs,
-                        search: search,
-                        protectedIDsProvider: protectedIDsProvider,
-                        shouldContinue: shouldContinue,
-                        withCommitFence: withCommitFence,
-                        revalidateIDs: { ids in
-                            let currentMetas = try store.metas(for: ids)
-                            return currentMetas.filter { expectedModified[$0.id] == $0.modified }.map(\.id)
-                        }
-                    )
-                    remaining -= deletion.recordIDs.count
-                    madeProgress = madeProgress || !deletion.recordIDs.isEmpty
+            var remaining = unprotectedCount
+            var madeProgress = true
+            while remaining > normalizedCap, madeProgress, shouldContinue() {
+                madeProgress = false
+                try Self.scanMetadataPagesOldest(store: store, shouldContinue: shouldContinue) { page in
+                    let candidates = page.filter { !budget.protectedIDs.contains($0.id) }
+                    var candidateIndex = 0
+                    while remaining > normalizedCap, candidateIndex < candidates.count {
+                        let needed = remaining - normalizedCap
+                        let batch = Array(candidates[candidateIndex...].prefix(needed))
+                        candidateIndex += batch.count
+                        let ids = batch.map(\.id)
+                        let expectedModified = Dictionary(uniqueKeysWithValues: batch.map { ($0.id, $0.modified) })
+                        let deletion = try Self.deleteRecords(
+                            ids,
+                            budget: budget,
+                            store: store,
+                            blobs: blobs,
+                            search: search,
+                            shouldContinue: shouldContinue,
+                            withCommitFence: withCommitFence,
+                            revalidateIDs: { ids in
+                                let currentMetas = try store.metas(for: ids)
+                                return currentMetas.filter { expectedModified[$0.id] == $0.modified }.map(\.id)
+                            }
+                        )
+                        remaining -= deletion.recordIDs.count
+                        madeProgress = madeProgress || !deletion.recordIDs.isEmpty
+                    }
+                    return remaining <= normalizedCap
                 }
-                return remaining <= normalizedCap
             }
         }
     }

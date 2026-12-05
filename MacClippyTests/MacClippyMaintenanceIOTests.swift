@@ -264,7 +264,7 @@ final class MacClippyMaintenanceIOTests: XCTestCase {
 
 }
 
-private enum MacClippyMaintenanceImageFixture {
+enum MacClippyMaintenanceImageFixture {
     static func appendOldImage(
         to runtime: MacClippyRuntime,
         data: Data,
@@ -281,9 +281,7 @@ private enum MacClippyMaintenanceImageFixture {
         return (meta.id, blobID)
     }
 
-    static func makeNoisyPNG() throws -> Data {
-        let width = 2_050
-        let height = 2_050
+    static func makeNoisyPNG(width: Int = 2_050, height: Int = 2_050) throws -> Data {
         var pixels = Data(count: width * height * 4)
         pixels.withUnsafeMutableBytes { rawBuffer in
             guard let bytes = rawBuffer.bindMemory(to: UInt8.self).baseAddress else { return }

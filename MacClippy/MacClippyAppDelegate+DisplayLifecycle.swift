@@ -42,6 +42,11 @@ extension AppDelegate {
     func handleDisplayLifecycleEvent(_ event: MacClippyDisplayLifecycleEvent) {
         guard !isRunningUnderXCTest || isIsolatedE2E else { return }
         runtime?.noteDisplayLifecycleForCapture(event)
+#if !MACCLIPPY_E2E
+        if event == .didWake {
+            MacClippyCloudBackupManager.shared.refreshBackupSchedule()
+        }
+#endif
         if MacClippyDisplayGenerationPolicy.shouldRecreateStatusItem(for: event) {
             recreateStatusItemIfPresented()
         }

@@ -139,6 +139,7 @@ final class MacClippyRuntime: @unchecked Sendable {
     #if DEBUG
         var failNextOCRSearchUpsertForTesting = false
         var beforeCaptureTransactionForTesting: (@Sendable () -> Void)?
+        var afterHistorySearchReadForTesting: (@Sendable () -> Void)?
         var afterSelectionSearchBatchForTesting: (@Sendable (Int) -> Void)?
     #endif
 

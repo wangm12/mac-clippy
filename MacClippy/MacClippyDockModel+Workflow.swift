@@ -3,7 +3,7 @@ import MacClippyCore
 
 extension MacClippyDockModel {
     var selectionIsReady: Bool {
-        !isSelectingAllMatches && selectAllWorkItem == nil && !allSelectionFailed
+        !isSelectingAllMatches && selectAllWorkItem == nil && !allSelectionFailed && !isAwaitingPinboardSearch
     }
 
     var canMergeSelection: Bool {

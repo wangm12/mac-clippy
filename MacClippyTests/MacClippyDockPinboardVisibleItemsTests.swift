@@ -4,7 +4,7 @@ import XCTest
 import MacClippyCore
 
 final class MacClippyDockPinboardVisibleItemsTests: XCTestCase {
-    func testKeepsBoardSourceWhileSearchHasNotSettled() throws {
+    func testHidesUnfilteredAndStaleResultsWhileSearchHasNotSettled() throws {
         let boardID = RecordID.generate()
         let source = [try historyEntry(preview: "board")]
         let stale = [try historyEntry(preview: "stale")]
@@ -17,11 +17,10 @@ final class MacClippyDockPinboardVisibleItemsTests: XCTestCase {
                     source: source,
                     searchBoardID: nil,
                     searchQuery: "",
-                    searchItems: [],
-                    isLoading: false
+                    searchItems: []
                 )
             ).map(\.preview),
-            ["board"]
+            []
         )
         XCTAssertEqual(
             MacClippyDockPinboardVisibleItems.resolve(
@@ -31,11 +30,10 @@ final class MacClippyDockPinboardVisibleItemsTests: XCTestCase {
                     source: source,
                     searchBoardID: boardID,
                     searchQuery: "hello",
-                    searchItems: [],
-                    isLoading: true
+                    searchItems: []
                 )
             ).map(\.preview),
-            ["board"]
+            []
         )
         XCTAssertEqual(
             MacClippyDockPinboardVisibleItems.resolve(
@@ -45,11 +43,10 @@ final class MacClippyDockPinboardVisibleItemsTests: XCTestCase {
                     source: source,
                     searchBoardID: boardID,
                     searchQuery: "hello",
-                    searchItems: stale,
-                    isLoading: true
+                    searchItems: stale
                 )
             ).map(\.preview),
-            ["stale"]
+            []
         )
     }
 
@@ -64,8 +61,7 @@ final class MacClippyDockPinboardVisibleItemsTests: XCTestCase {
                     source: source,
                     searchBoardID: boardID,
                     searchQuery: "zzz",
-                    searchItems: [],
-                    isLoading: false
+                    searchItems: []
                 )
             ).isEmpty
         )
@@ -82,8 +78,7 @@ final class MacClippyDockPinboardVisibleItemsTests: XCTestCase {
                     source: source,
                     searchBoardID: boardID,
                     searchQuery: "hello",
-                    searchItems: [],
-                    isLoading: false
+                    searchItems: []
                 )
             ).map(\.preview),
             ["board"]

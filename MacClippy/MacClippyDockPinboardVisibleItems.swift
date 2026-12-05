@@ -9,7 +9,6 @@ struct MacClippyDockPinboardVisibleItemsState {
     let searchBoardID: RecordID?
     let searchQuery: String
     let searchItems: [MacClippyHistoryEntry]
-    let isLoading: Bool
 }
 
 enum MacClippyDockPinboardVisibleItems {
@@ -19,9 +18,7 @@ enum MacClippyDockPinboardVisibleItems {
         if state.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return state.source
         }
-        guard state.searchBoardID == state.boardID else { return state.source }
-        if !state.searchItems.isEmpty { return state.searchItems }
-        if state.isLoading || state.searchQuery != state.query { return state.source }
+        guard state.searchBoardID == state.boardID, state.searchQuery == state.query else { return [] }
         return state.searchItems
     }
 }

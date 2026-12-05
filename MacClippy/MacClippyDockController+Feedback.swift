@@ -5,13 +5,13 @@ import QuartzCore
 import SwiftUI
 
 extension MacClippyDockController {
-    func showCopyToast(title: String, duration: TimeInterval = 1.2) {
+    func showCopyToast(title: String, systemImage: String = "checkmark.circle.fill", duration: TimeInterval = 1.2) {
         let screen = screenContainingCursor() ?? NSScreen.main
         guard let screen else { return }
         toastGeneration &+= 1
         let generation = toastGeneration
 
-        let toastView = MacClippyCopyToastView(title: title)
+        let toastView = MacClippyCopyToastView(title: title, systemImage: systemImage)
         let hostingView = NSHostingView(rootView: toastView)
         hostingView.wantsLayer = true
         hostingView.layer?.backgroundColor = NSColor.clear.cgColor

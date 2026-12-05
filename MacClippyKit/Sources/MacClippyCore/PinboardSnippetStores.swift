@@ -252,13 +252,19 @@ public final class MacClippySnippetStore {
         return snippet
     }
 
-    public func list() throws -> [Snippet] {
+    public func list() throws -> [Snippet] { try loadSnippets(requiringTrigger: false) }
+
+    public func listForExpansion() throws -> [Snippet] { try loadSnippets(requiringTrigger: true) }
+
+    private func loadSnippets(requiringTrigger: Bool) throws -> [Snippet] {
         let rows = try database.queue.read { connection in
             let count = try Int.fetchOne(connection, sql: "SELECT COUNT(*) FROM macclippy_snippets") ?? 0
             guard count <= MacClippyCollectionLimits.maxSnippets else {
                 throw MacClippyStoreError.inputTooLarge
             }
-            return try Row.fetchAll(connection, sql: "SELECT envelope FROM macclippy_snippets ORDER BY modified DESC")
+            let filter = requiringTrigger ? " WHERE trigger_value IS NOT NULL" : ""
+            let sql = "SELECT envelope FROM macclippy_snippets" + filter + " ORDER BY modified DESC"
+            return try Row.fetchAll(connection, sql: sql)
         }
         var snippets: [Snippet] = []
         snippets.reserveCapacity(rows.count)

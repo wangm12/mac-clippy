@@ -27,7 +27,7 @@ extension AppDelegate {
 
     private func finishStartup(with runtime: MacClippyRuntime) {
         registeredHotKeyDescriptor = .load(from: runtime.preferencesDefaults)
-        MacClippySettingsWindowCoordinator.shared.configureDefaultsProvider(settingsDefaultsProvider)
+        MacClippySettingsWindowCoordinator.shared.configure(with: self)
         dockController = MacClippyDockController(
             runtime: runtime,
             defaults: runtime.preferencesDefaults,
@@ -46,8 +46,8 @@ extension AppDelegate {
             self?.startDisplayLifecycleMonitoring()
             self?.presentPrivacyNoticeIfNeeded()
 #if !MACCLIPPY_E2E
-            if let self, !self.isLaunchedByXCTest {
-                MacClippyCloudBackupManager.shared.runScheduledBackupIfDue(delegate: self)
+            if let self, self.runtime === runtime, !self.isLaunchedByXCTest {
+                MacClippyCloudBackupManager.shared.startScheduling(delegate: self)
             }
 #endif
         }
@@ -132,6 +132,11 @@ extension AppDelegate {
 
     func rollbackStartup() {
         maintenanceGeneration &+= 1
+#if !MACCLIPPY_E2E
+        if didStart, !isLaunchedByXCTest {
+            MacClippyCloudBackupManager.shared.stopScheduling()
+        }
+#endif
         displayLifecycleCoordinator.stop()
         if !isIsolatedE2E {
             clipboardHotKey.unregister()

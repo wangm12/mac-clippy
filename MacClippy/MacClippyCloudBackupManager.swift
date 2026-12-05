@@ -59,19 +59,27 @@ final class MacClippyCloudBackupManager: ObservableObject {
     let driveClient: MacClippyGoogleDriveClient
     private let fileManager: FileManager
     private let isAutomatedTestRun: Bool
+    private let now: () -> Date
+    private(set) var scheduledTimer: Timer?
+    private var scheduledAction: ((@escaping @MainActor (Bool) -> Void) -> Void)?
+    @Published private(set) var activeBackupID: UUID?
+    private var activeBackupWasStopped = false
+    private var lastFailedAttempt: Date?
 
     init(
         defaults: UserDefaults = .standard,
         keychain: MacClippyCloudBackupKeychain = MacClippyCloudBackupKeychain(),
         driveClient: MacClippyGoogleDriveClient? = nil,
         fileManager: FileManager = .default,
-        isAutomatedTestRun: Bool = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        isAutomatedTestRun: Bool = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil,
+        now: @escaping () -> Date = Date.init
     ) {
         self.defaults = defaults
         self.keychain = keychain
         self.driveClient = driveClient ?? MacClippyGoogleDriveClient(keychain: keychain)
         self.fileManager = fileManager
         self.isAutomatedTestRun = isAutomatedTestRun
+        self.now = now
         self.iCloudEnabled = defaults.bool(forKey: Self.iCloudEnabledKey)
         let rawSchedule = defaults.string(forKey: Self.scheduleKey) ?? MacClippyCloudBackupSchedule.off.rawValue
         self.schedule = MacClippyCloudBackupSchedule(rawValue: rawSchedule) ?? .off
@@ -108,11 +116,13 @@ final class MacClippyCloudBackupManager: ObservableObject {
     func setICloudEnabled(_ enabled: Bool) {
         iCloudEnabled = enabled
         defaults.set(enabled, forKey: Self.iCloudEnabledKey)
+        refreshBackupSchedule()
     }
 
     func setSchedule(_ newValue: MacClippyCloudBackupSchedule) {
         schedule = newValue
         defaults.set(newValue.rawValue, forKey: Self.scheduleKey)
+        refreshBackupSchedule()
     }
 
     func setGoogleClientID(_ clientID: String) {
@@ -133,16 +143,13 @@ final class MacClippyCloudBackupManager: ObservableObject {
     func savePassphrase(_ passphrase: String) throws {
         try keychain.savePassphrase(passphrase)
         hasSavedPassphrase = !passphrase.isEmpty
+        refreshBackupSchedule()
     }
 
     func refreshConnectionState() {
         isGoogleConnected = driveClient.isConnected
         hasSavedPassphrase = keychain.loadPassphrase() != nil
-    }
-
-    func markBackupSucceeded(at date: Date = Date()) {
-        lastBackupDate = date
-        defaults.set(date.timeIntervalSince1970, forKey: Self.lastBackupKey)
+        refreshBackupSchedule()
     }
 
     nonisolated static func timestampedArchiveFileName(now: Date = Date()) -> String {
@@ -258,36 +265,112 @@ final class MacClippyCloudBackupManager: ObservableObject {
         }
         throw MacClippyBackupError.corruptedArchive
     }
+}
 
-    func isScheduledBackupDue(now: Date = Date()) -> Bool {
-#if MACCLIPPY_E2E
-        return false
-#else
-        guard !isAutomatedTestRun,
-              let interval = schedule.intervalSeconds,
-              hasSavedPassphrase,
-              iCloudEnabled || isGoogleConnected else {
-            return false
+extension MacClippyCloudBackupManager {
+    func startScheduling(_ action: @escaping (@escaping @MainActor (Bool) -> Void) -> Void) {
+#if !MACCLIPPY_E2E
+        guard !isAutomatedTestRun else { return }
+        scheduledAction = action
+        refreshBackupSchedule()
+#endif
+    }
+
+    func stopScheduling() {
+        scheduledAction = nil
+        activeBackupWasStopped = activeBackupID != nil
+        lastFailedAttempt = nil
+        scheduledTimer?.invalidate()
+        scheduledTimer = nil
+    }
+
+    func beginCloudBackup() -> UUID? {
+        guard activeBackupID == nil else { return nil }
+        scheduledTimer?.invalidate()
+        scheduledTimer = nil
+        let id = UUID()
+        activeBackupWasStopped = false
+        activeBackupID = id
+        return id
+    }
+
+    func isCurrentBackup(_ id: UUID) -> Bool {
+        activeBackupID == id && !activeBackupWasStopped
+    }
+
+    func finishCloudBackup(_ id: UUID, succeeded: Bool, wasScheduled: Bool = false) {
+        guard activeBackupID == id else { return }
+        let shouldRecord = isCurrentBackup(id)
+        activeBackupID = nil
+        if shouldRecord {
+            let date = now()
+            if succeeded {
+                lastBackupDate = date
+                defaults.set(date.timeIntervalSince1970, forKey: Self.lastBackupKey)
+                lastFailedAttempt = nil
+            } else if wasScheduled { lastFailedAttempt = date }
         }
-        guard let lastBackupDate else { return true }
-        return now.timeIntervalSince(lastBackupDate) >= interval
+        refreshBackupSchedule()
+    }
+
+    func refreshBackupSchedule() {
+        scheduledTimer?.invalidate()
+        scheduledTimer = nil
+        guard let scheduledAction, activeBackupID == nil,
+              let interval = schedule.intervalSeconds, hasSavedPassphrase,
+              iCloudEnabled || isGoogleConnected else { return }
+
+        let date = now()
+        if let lastAttempt = [lastBackupDate, lastFailedAttempt].compactMap({ $0 }).max() {
+            let dueDate = lastAttempt.addingTimeInterval(interval)
+            if dueDate > date {
+                let timer = Timer(fire: dueDate, interval: 0, repeats: false) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.refreshBackupSchedule() }
+                }
+                scheduledTimer = timer
+                RunLoop.main.add(timer, forMode: .common)
+                return
+            }
+        }
+
+        guard let operationID = beginCloudBackup() else { return }
+        scheduledAction { [weak self] succeeded in
+            self?.finishCloudBackup(operationID, succeeded: succeeded, wasScheduled: true)
+        }
+    }
+
+    func startScheduling(delegate: AppDelegate) {
+#if !MACCLIPPY_E2E
+        startScheduling { [weak self, weak delegate] completion in
+            guard let self, let delegate, let operationID = self.activeBackupID,
+                  let passphrase = self.keychain.loadPassphrase() else {
+                completion(false)
+                return
+            }
+            self.createScheduledBackup(
+                delegate: delegate, passphrase: passphrase, id: operationID, completion: completion)
+        }
 #endif
     }
 }
 
-extension MacClippyCloudBackupManager {
-    func runScheduledBackupIfDue(delegate: AppDelegate) {
-#if !MACCLIPPY_E2E
-        guard isScheduledBackupDue(), let passphrase = keychain.loadPassphrase() else { return }
-        let fileName = Self.timestampedArchiveFileName()
-        let tempArchiveURL = fileManager.temporaryDirectory.appendingPathComponent(fileName)
-        delegate.createArchiveBackup(at: tempArchiveURL, passphrase: passphrase, overwrite: true) { result in
+private extension MacClippyCloudBackupManager {
+    func createScheduledBackup(
+        delegate: AppDelegate, passphrase: String, id: UUID,
+        completion: @escaping @MainActor (Bool) -> Void
+    ) {
+        let fileName = Self.timestampedArchiveFileName(now: now())
+        let tempArchiveURL = fileManager.temporaryDirectory
+            .appendingPathComponent("MacClippy-Scheduled-\(UUID().uuidString).macclippybackup")
+        delegate.createArchiveBackup(at: tempArchiveURL, passphrase: passphrase) { result in
             guard case .success = result else {
                 try? self.fileManager.removeItem(at: tempArchiveURL)
+                completion(false)
                 return
             }
             Task {
                 defer { try? self.fileManager.removeItem(at: tempArchiveURL) }
+                guard self.isCurrentBackup(id) else { return completion(false) }
                 var anySucceeded = false
                 if self.iCloudEnabled {
                     if (try? self.publishArchiveToFolder(
@@ -302,16 +385,13 @@ extension MacClippyCloudBackupManager {
                     if (try? await self.driveClient.uploadBackup(
                         fileURL: tempArchiveURL,
                         fileName: fileName
-                    )) != nil {
+                    )) != nil, self.isCurrentBackup(id) {
                         try? await self.driveClient.pruneOldBackups(keepLatest: Self.defaultKeepLatest)
                         anySucceeded = true
                     }
                 }
-                if anySucceeded {
-                    self.markBackupSucceeded()
-                }
+                completion(anySucceeded)
             }
         }
-#endif
     }
 }

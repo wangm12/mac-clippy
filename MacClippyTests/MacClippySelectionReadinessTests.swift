@@ -28,6 +28,65 @@ final class MacClippySelectionReadinessTests: XCTestCase {
     }
 
     @MainActor
+    func testPinboardSearchPasteUsesOnlyTheCurrentBoardAndQueryAfterRetry() throws {
+        let firstBoard = try runtime.createPinboard(name: "A", color: nil)
+        let secondBoard = try runtime.createPinboard(name: "B", color: nil)
+        let firstRecord = try runtime.appendTestRecord(.text("match A"))
+        let secondRecord = try runtime.appendTestRecord(.text("match B"))
+        let other = try runtime.appendTestRecord(.text("different B"))
+        let secondPayload = "match \(secondRecord.id.rawValue)"
+        let otherPayload = "different \(other.id.rawValue)"
+        _ = try runtime.edit(id: secondRecord.id, text: secondPayload)
+        _ = try runtime.edit(id: other.id, text: otherPayload)
+        try runtime.pin(recordID: firstRecord.id, to: firstBoard.id)
+        try runtime.pin(recordID: secondRecord.id, to: secondBoard.id)
+        try runtime.pin(recordID: other.id, to: secondBoard.id)
+        let controller = MacClippyDockController(runtime: runtime)
+        let model = controller.model
+        model.pinboards = try runtime.pinboards()
+        model.toggleTabFilter(.pinboard(firstBoard.id))
+        model.query = "match"
+        finishQueuedWork(for: model)
+        XCTAssertEqual(model.focusedItem?.id, firstRecord.id)
+
+        let savedBoard = try runtime.pinboardStore.fetch(id: secondBoard.id)
+        try runtime.databases[2].queue.write { connection in
+            try connection.execute(sql: "UPDATE macclippy_pinboards SET envelope = X'00' WHERE id = ?",
+                                   arguments: [secondBoard.id.rawValue])
+        }
+        model.toggleTabFilter(.pinboard(secondBoard.id))
+        XCTAssertNil(model.focusedItem)
+        _ = controller.applyKeyAction(.paste(plain: false))
+        finishQueuedWork(for: model)
+        XCTAssertNotNil(model.pageError)
+        XCTAssertEqual(board.string(forType: .string), "unchanged")
+
+        try runtime.pinboardStore.update(savedBoard)
+        model.retryCurrentPage()
+        finishQueuedWork(for: model)
+        XCTAssertEqual(model.visibleItems.map(\.id), [secondRecord.id])
+        _ = controller.applyKeyAction(.paste(plain: false))
+        finishQueuedWork(for: model)
+        XCTAssertEqual(board.string(forType: .string), secondPayload)
+
+        model.query = "different"
+        XCTAssertNil(model.focusedItem)
+        _ = controller.applyKeyAction(.paste(plain: false))
+        finishQueuedWork(for: model)
+        XCTAssertEqual(board.string(forType: .string), secondPayload)
+        XCTAssertEqual(model.focusedItem?.id, other.id)
+        _ = controller.applyKeyAction(.paste(plain: false))
+        finishQueuedWork(for: model)
+        XCTAssertEqual(board.string(forType: .string), otherPayload)
+    }
+
+    @MainActor
+    private func finishQueuedWork(for model: MacClippyDockModel) {
+        model.workQueue.sync {}
+        MacClippyMainHop.flushCapturedWork()
+    }
+
+    @MainActor
     func testPendingSelectAllBlocksKeyboardAndModelActionsBeforeFreezingIDs() throws {
         for index in 0..<40 { _ = try runtime.appendTestRecord(.text("match \(index)")) }
         for visibleCount in [1, MacClippyDockModel.historyPageSize] {

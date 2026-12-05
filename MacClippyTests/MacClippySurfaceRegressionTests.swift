@@ -28,6 +28,32 @@ final class MacClippySurfaceRegressionTests: XCTestCase {
     }
 
     @MainActor
+    func testMultiFileDraggingItemsExposeEveryFileAndOneInternalRecord() throws {
+        let urls = ["first.txt", "second.txt", "第三个文件.pdf"].map { root.appendingPathComponent($0) }
+        for (index, url) in urls.enumerated() { try Data([UInt8(index)]).write(to: url) }
+        let recordID = try runtime.appendTestRecord(.files(urls)).id
+        XCTAssertEqual(try runtime.historyPage(limit: 1, query: "").items.first?.fileURLs, urls)
+        try runtime.databases[0].queue.write { database in
+            try database.execute(sql: "UPDATE clipboard_records SET preview = ? WHERE id = ?",
+                                 arguments: ["3 files", recordID.rawValue])
+        }
+        runtime.historyEntryCache.removeAllObjects()
+        let entry = try XCTUnwrap(runtime.historyPage(limit: 1, query: "").items.first)
+        let draggingItems = MacClippyFileCardDragView.draggingItems(
+            recordID: entry.id, urls: entry.fileURLs, origin: .zero)
+        let writers = try draggingItems.map { try XCTUnwrap($0.item as? NSPasteboardItem) }
+        board.clearContents()
+        XCTAssertTrue(board.writeObjects(writers))
+        let received = try XCTUnwrap(board.readObjects(forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]) as? [URL])
+        XCTAssertEqual(received, urls)
+        let receivedBytes = try received.map { try Data(contentsOf: $0) }
+        XCTAssertEqual(receivedBytes, [Data([0]), Data([1]), Data([2])])
+        let recordType = NSPasteboard.PasteboardType(MacClippyCardDragPolicy.recordTypeIdentifier)
+        XCTAssertEqual(board.pasteboardItems?.compactMap { $0.string(forType: recordType) }, [recordID.rawValue])
+    }
+
+    @MainActor
     func testSearchShortcutClosesReadonlyDetailsAndKeepsQueryAndSelection() throws {
         let record = try runtime.appendTestRecord(.text("invoice"))
         let controller = prepareController()

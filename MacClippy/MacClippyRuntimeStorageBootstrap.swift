@@ -51,7 +51,7 @@ struct MacClippyRuntimeStorage {
         self.snippetStore = snippetStore
         let snippetLookupSnapshot = MacClippySnippetLookupSnapshot()
         self.snippetLookupSnapshot = snippetLookupSnapshot
-        snippetLookupSnapshot.replace(with: try snippetStore.list())
+        snippetLookupSnapshot.replace(with: try snippetStore.listForExpansion())
         blobStore = try BlobStore(rootURL: resolvedPaths.blobsURL, key: key)
         thumbnailDiskCache = MacClippyThumbnailDiskCache(
             directoryURL: resolvedPaths.thumbnailsURL,

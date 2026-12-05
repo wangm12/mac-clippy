@@ -1,7 +1,33 @@
 import Foundation
 
+public struct MacClippyUnprotectedHistoryUsage: Equatable, Sendable {
+    public let itemCount: Int
+    public let payloadBytes: Int64
+
+    public init(itemCount: Int, payloadBytes: Int64) {
+        self.itemCount = itemCount
+        self.payloadBytes = payloadBytes
+    }
+}
+
+public struct MacClippyLibraryPayloadUsage: Equatable, Sendable {
+    public let itemCount: Int
+    public let imageBytes: Int64
+    public let unprotectedHistory: MacClippyUnprotectedHistoryUsage
+}
+
 public struct MacClippyStorageUsage: Equatable, Sendable {
+    /// Allocated sizes are nonnegative. Keep the existing integer interface and
+    /// distinguish a failed measurement from a measured empty directory.
+    public static let unavailableDiskByteCount: Int64 = -1
+
+    public var diskUsageLabel: String {
+        guard totalBytes != Self.unavailableDiskByteCount else { return "Unavailable" }
+        return MacClippyStorageDashboardPolicy.formattedByteCount(totalBytes)
+    }
+
     public var itemCount: Int
+    public var unprotectedHistory: MacClippyUnprotectedHistoryUsage?
     public var imageBytes: Int64
     public var totalBytes: Int64
     public var maxItems: Int
@@ -14,9 +40,11 @@ public struct MacClippyStorageUsage: Equatable, Sendable {
         totalBytes: Int64,
         maxItems: Int,
         maxImageBytes: Int64,
-        maxTotalBytes: Int64
+        maxTotalBytes: Int64,
+        unprotectedHistory: MacClippyUnprotectedHistoryUsage? = nil
     ) {
         self.itemCount = itemCount
+        self.unprotectedHistory = unprotectedHistory
         self.imageBytes = imageBytes
         self.totalBytes = totalBytes
         self.maxItems = maxItems
@@ -66,29 +94,29 @@ public enum MacClippyStorageDashboardPolicy {
     public static let compressMinimumSavingsFraction = 0.10
 
     public static func rows(from usage: MacClippyStorageUsage) -> [MacClippyStorageDashboardRow] {
-        [
-            MacClippyStorageDashboardRow(
-                kind: .items,
-                title: "Items in library",
-                usedLabel: MacClippyStorageCapPolicy.formattedCount(usage.itemCount),
-                capLabel: "\(MacClippyStorageCapPolicy.formattedCount(usage.maxItems)) items",
-                fraction: fraction(used: Int64(usage.itemCount), cap: Int64(usage.maxItems))
-            ),
-            MacClippyStorageDashboardRow(
-                kind: .images,
-                title: "Images",
-                usedLabel: formattedByteCount(usage.imageBytes),
-                capLabel: formattedByteCount(usage.maxImageBytes),
-                fraction: fraction(used: usage.imageBytes, cap: usage.maxImageBytes)
-            ),
-            MacClippyStorageDashboardRow(
-                kind: .total,
-                title: "On disk",
-                usedLabel: formattedByteCount(usage.totalBytes),
-                capLabel: formattedByteCount(usage.maxTotalBytes),
-                fraction: fraction(used: usage.totalBytes, cap: usage.maxTotalBytes)
-            )
-        ]
+        guard let history = usage.unprotectedHistory else { return [] }
+        let items = MacClippyStorageDashboardRow(
+            kind: .items,
+            title: "Unpinned items",
+            usedLabel: MacClippyStorageCapPolicy.formattedCount(history.itemCount),
+            capLabel: "\(MacClippyStorageCapPolicy.formattedCount(usage.maxItems)) items",
+            fraction: fraction(used: Int64(history.itemCount), cap: Int64(usage.maxItems))
+        )
+        let images = MacClippyStorageDashboardRow(
+            kind: .images,
+            title: "Image payloads (including pinned)",
+            usedLabel: formattedByteCount(usage.imageBytes),
+            capLabel: formattedByteCount(usage.maxImageBytes),
+            fraction: fraction(used: usage.imageBytes, cap: usage.maxImageBytes)
+        )
+        let payload = MacClippyStorageDashboardRow(
+            kind: .total,
+            title: "Unpinned history payloads",
+            usedLabel: formattedByteCount(history.payloadBytes),
+            capLabel: formattedByteCount(usage.maxTotalBytes),
+            fraction: fraction(used: history.payloadBytes, cap: usage.maxTotalBytes)
+        )
+        return [items, images, payload]
     }
 
     public static func shouldCompress(
@@ -118,9 +146,15 @@ public enum MacClippyStorageDashboardPolicy {
     }
 
     public static func formattedByteCount(_ bytes: Int64) -> String {
-        if bytes <= 0 { return "0 MB" }
-        let megabytes = max(1, (bytes + 512 * 1_024) / (1_024 * 1_024))
-        return MacClippyStorageCapPolicy.formattedBytes(megabytes: Int(megabytes))
+        let units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"]
+        var value = Double(max(0, bytes))
+        var unit = 0
+        while value >= 1_024, unit < units.count - 1 {
+            value /= 1_024
+            unit += 1
+        }
+        let number = value.formatted(.number.precision(.fractionLength(0...1)).locale(Locale(identifier: "en_US")))
+        return "\(number) \(units[unit])"
     }
 
     public static func directoryByteCount(at url: URL, fileManager: FileManager = .default) -> Int64 {
@@ -137,6 +171,31 @@ public enum MacClippyStorageDashboardPolicy {
             guard values?.isRegularFile == true else { continue }
             total += Int64(values?.fileSize ?? 0)
         }
+        return total
+    }
+
+    public static func directoryAllocatedByteCount(at url: URL, fileManager: FileManager = .default) throws -> Int64 {
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .totalFileAllocatedSizeKey]
+        var enumerationError: Error?
+        guard let files = fileManager.enumerator(
+            at: url, includingPropertiesForKeys: Array(keys), errorHandler: { _, error in
+                if (error as? CocoaError)?.code == .fileReadNoSuchFile { return true }
+                enumerationError = error
+                return false
+            }
+        ) else { throw CocoaError(.fileReadUnknown) }
+        var total: Int64 = 0
+        for case let file as URL in files {
+            do {
+                let values = try file.resourceValues(forKeys: keys)
+                guard values.isRegularFile == true else { continue }
+                guard let bytes = values.totalFileAllocatedSize else { throw CocoaError(.fileReadUnknown) }
+                total += Int64(bytes)
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                continue // A WAL or temporary file can disappear during enumeration.
+            }
+        }
+        if let enumerationError { throw enumerationError }
         return total
     }
 

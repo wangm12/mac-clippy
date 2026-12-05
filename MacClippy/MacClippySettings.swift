@@ -26,6 +26,7 @@ enum MacClippyHotKeyNotificationUserInfo {
 }
 
 struct MacClippySettingsView: View {
+    let delegate: AppDelegate
     let defaults: UserDefaults
 
     @AppStorage(MacClippyRetentionPreferences.maxAgeDaysKey)
@@ -83,7 +84,8 @@ struct MacClippySettingsView: View {
     @Environment(\.accessibilityReduceMotion) var accessibilityReduceMotion
     @Environment(\.macClippyShouldRegisterSettingsWindow) private var shouldRegisterSettingsWindow
 
-    init(defaults: UserDefaults = .standard) {
+    init(delegate: AppDelegate, defaults: UserDefaults) {
+        self.delegate = delegate
         self.defaults = defaults
         _hotKeyDescriptor = State(initialValue: .load(from: defaults))
     }
@@ -168,7 +170,8 @@ struct MacClippySettingsView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .macClippyHotKeyUpdateFailed)) { notification in
             hotKeyError = notification.userInfo?[NSLocalizedDescriptionKey] as? String
-            hotKeyDescriptor = (notification.userInfo?[MacClippyHotKeyNotificationUserInfo.descriptor] as? MacClippyGlobalHotKeyDescriptor)
+            let descriptor = notification.userInfo?[MacClippyHotKeyNotificationUserInfo.descriptor]
+            hotKeyDescriptor = descriptor as? MacClippyGlobalHotKeyDescriptor
                 ?? MacClippyGlobalHotKeyDescriptor.load(from: defaults)
         }
         .onReceive(NotificationCenter.default.publisher(for: .macClippyHotKeyUpdateSucceeded)) { _ in
@@ -197,7 +200,10 @@ struct MacClippySettingsView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This permanently removes unpinned clipboard items, their search entries, OCR text, and associated blobs. Pinned items stay.")
+            Text("""
+                This permanently removes unpinned clipboard items, their search entries, OCR text, \
+                and associated blobs. Pinned items stay.
+                """)
         }
         .sheet(isPresented: $isPrivacyNoticePresented) {
             MacClippyPrivacyNoticeView()
@@ -219,7 +225,7 @@ struct MacClippySettingsView: View {
         case .permissions:
             permissionsSection.modifier(MacClippySettingsReveal(index: 0, reduceMotion: reduceMotion))
         case .advanced:
-            MacClippyCloudBackupSettingsGroup()
+            MacClippyCloudBackupSettingsGroup(delegate: delegate)
                 .modifier(MacClippySettingsReveal(index: 0, reduceMotion: reduceMotion))
             advancedSection.modifier(MacClippySettingsReveal(index: 1, reduceMotion: reduceMotion))
         }

@@ -18,9 +18,8 @@ extension MacClippyDockModel {
     /// A single-selection fallback routes through the existing pasteFocused
     /// path, matching pasteSelectedAll's fallback. Full success (every record
     /// injected, no unavailable and no manual stop) closes the dock through the
-    /// existing completion; partial completion (some unavailable) and manual-
-    /// paste stop keep the dock open so the explicit result is visible. No
-    /// success is reported for skipped or unconsumed IDs.
+    /// existing completion. A screen-level toast reports partial and interrupted
+    /// queues after the panel has yielded to the receiving application.
     func pasteQueued(
         completion: @escaping @MainActor @Sendable () -> Void,
         enqueueMainHop: @escaping MacClippyQueuePasteMainHop = { work in
@@ -69,8 +68,8 @@ extension MacClippyDockModel {
             enqueueMainHop { [weak self] in
                 self?.finishQueuedPaste(
                     result: result,
-                    session: session,
-                    operation: opGeneration,
+                    selectedCount: orderedIDs.count,
+                    generation: (session, opGeneration),
                     cancellationToken: cancellationToken,
                     completion: completion
                 )
@@ -80,59 +79,53 @@ extension MacClippyDockModel {
 
     private func finishQueuedPaste(
         result: Result<MacClippyQueuePasteResult, Error>,
-        session: UInt,
-        operation: UInt,
+        selectedCount: Int,
+        generation: (session: UInt, operation: UInt),
         cancellationToken: MacClippyCancellationToken,
         completion: @escaping @MainActor @Sendable () -> Void
     ) {
-        guard sessionGeneration == session,
-              operationGeneration == operation,
-              queuePasteCancellationToken === cancellationToken else { return }
-
+        let isCurrent = sessionGeneration == generation.session && operationGeneration == generation.operation
+            && queuePasteCancellationToken === cancellationToken
+        let feedback = queueFeedback(for: result, selectedCount: selectedCount, isCurrent: isCurrent)
+        guard isCurrent else {
+            if feedback.isIncompleteQueueFeedback { actionToastHandler?(feedback) }
+            return
+        }
         queuePasteCancellationToken = nil
         queuePasteProgress = nil
+        if case let .queuePasteFailed(_, _, _, reason) = feedback { setActionError(reason) }
+        showActionFeedback(feedback)
+        if feedback.isIncompleteQueueFeedback {
+            finishHiddenQueueSession?()
+        } else {
+            completion()
+        }
+    }
 
+    private func queueFeedback(
+        for result: Result<MacClippyQueuePasteResult, Error>, selectedCount: Int, isCurrent: Bool
+    ) -> MacClippyDockActionFeedback {
         switch result {
-        case let .success(queueResult):
-            switch queueResult {
-            case let .completed(injectedIDs, unavailableIDs, unavailableKinds):
-                if unavailableIDs.isEmpty {
-                    showActionFeedback(.queuePasteCompleted(
-                        injectedCount: injectedIDs.count,
-                        unavailableCount: 0
-                    ))
-                    completion()
-                } else {
-                    showActionFeedback(.queuePastePartial(
-                        injectedCount: injectedIDs.count,
-                        unavailableCount: unavailableIDs.count,
-                        unavailableKinds: unavailableKinds
-                    ))
-                }
-            case let .preparedForManualPaste(
-                injectedIDs,
-                unavailableIDs,
-                unavailableKinds,
-                preparedID,
-                remainingIDs
-            ):
-                _ = unavailableIDs
-                _ = unavailableKinds
-                _ = preparedID
-                showActionFeedback(.queuePasteManualStop(
-                    injectedCount: injectedIDs.count,
-                    remainingCount: remainingIDs.count
-                ))
-            case let .failed(_, _, _, _, failure, _):
-                setActionError(failure.localizedDescription)
-            case let .cancelled(injectedIDs, _, _, remainingIDs):
-                showActionFeedback(.queuePasteCancelled(
-                    injectedCount: injectedIDs.count,
-                    remainingCount: remainingIDs.count
-                ))
-            }
-        case .failure:
-            setActionError(MacClippyUserFacingError.genericAction)
+        case let .success(.completed(pasted, unavailable, kinds)):
+            if unavailable.isEmpty { return .queuePasteCompleted(injectedCount: pasted.count, unavailableCount: 0) }
+            return .queuePastePartial(injectedCount: pasted.count, unavailableCount: unavailable.count,
+                                      unavailableKinds: kinds)
+        case let .success(.preparedForManualPaste(pasted, unavailable, _, _, remaining)) where isCurrent:
+            return .queuePasteManualStop(injectedCount: pasted.count, remainingCount: remaining.count,
+                                         unavailableCount: unavailable.count)
+        case let .success(.cancelled(pasted, unavailable, _, remaining)),
+             let .success(.preparedForManualPaste(pasted, unavailable, _, _, remaining)):
+            return .queuePasteCancelled(injectedCount: pasted.count, remainingCount: remaining.count,
+                                        unavailableCount: unavailable.count)
+        case let .success(.failed(pasted, unavailable, _, _, failure, remaining)):
+            return .queuePasteFailed(injectedCount: pasted.count, remainingCount: remaining.count,
+                                     unavailableCount: unavailable.count, reason: failure.localizedDescription)
+        case let .failure(error):
+            let failure = error as? MacClippyQueuedPasteReadFailure
+            let reason = MacClippyUserFacingError.message(for: failure?.cause ?? error)
+            return .queuePasteFailed(injectedCount: failure?.injectedCount ?? 0,
+                                     remainingCount: failure?.remainingCount ?? selectedCount,
+                                     unavailableCount: failure?.unavailableCount ?? 0, reason: reason)
         }
     }
 

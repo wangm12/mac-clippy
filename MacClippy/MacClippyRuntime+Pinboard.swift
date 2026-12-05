@@ -6,6 +6,10 @@ import MacClippyPlatform
 extension MacClippyRuntime {
     private static let pinboardPageSize = 64
 
+    func pinboardSummaries() throws -> [MacClippyPinboardEntry] {
+        try withStoreLock { try pinboardStore.list().map { MacClippyPinboardEntry(board: $0, items: []) } }
+    }
+
     func pinboards(shouldCancel: () -> Bool = { false }) throws -> [MacClippyPinboardEntry] {
         let boards = try withStoreLock { try pinboardStore.list() }
         return try boards.compactMap { board in
@@ -100,12 +104,19 @@ extension MacClippyRuntime {
     func pin(recordID: RecordID, to pinboardID: RecordID) throws {
         try withStoreLock {
             let board = try pinboardStore.fetch(id: pinboardID)
-            guard try !clipboardStore.metas(for: [recordID]).isEmpty else {
-                throw MacClippyStoreError.recordNotFound
-            }
-            guard !board.itemIDs.contains(recordID) else { return }
-            try pinboardStore.addItem(recordID, to: pinboardID)
+            try pinRecordLocked(recordID, to: board)
         }
+    }
+
+    @discardableResult
+    func pinRecordLocked(_ id: RecordID, to board: Pinboard) throws -> Bool {
+        let isNewMember = !board.itemIDs.contains(id)
+        try clipboardStore.preserveRecordForPin(id) {
+            if isNewMember {
+                try pinboardStore.addItem(id, to: board.id)
+            }
+        }
+        return isNewMember
     }
 
     func unpin(recordID: RecordID, from pinboardID: RecordID) throws {

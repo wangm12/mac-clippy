@@ -163,7 +163,7 @@ Transforms derive plain text from HTML/RTF and affect only this copy or paste. T
 |---|---|
 | General: Shortcut, App visibility, Launch at login | Customize the opening shortcut, independently hide menu bar/Dock icons, and start at login; use the shortcut when both icons are hidden |
 | History: Day / Week / Month / Unlimited | Retain for 1/7/30 days by modification time, or without age expiration; pinned items remain protected |
-| History capacity dashboard | Inspect item and payload budgets; Unlimited still has count and size limits |
+| History capacity dashboard | Inspect allocated library disk space, unpinned item and payload budgets, and image usage including pinned images |
 | Compress old images | Manually compress unpinned images modified over 7 days ago, targeting a maximum 2048-pixel edge and committing only beneficial compression; this changes stored images |
 | Storage → Health / Refresh | Inspect and refresh storage health |
 | Storage → Repair search index | Rebuild search indexing from stored data; this does not repair database corruption |
@@ -187,7 +187,7 @@ History retention has independent age, item-count, and payload-size bounds:
 - The default unpinned-history item limit is **10,000**; pinned items do not count toward this limit.
 - The retained image-payload cleanup budget is **2 GiB**, not a per-image allowance. Accounting includes pinned images, but cleanup deletes only unpinned images, so pinned images can keep actual usage above this budget.
 - The combined payload cleanup budget for unpinned history is **4 GiB**; pinned entries remain protected.
-- The capacity dashboard is an advisory usage view, not a strict disk quota. Count and payload budgets currently have no Settings editors.
+- The capacity dashboard shows allocated disk space across the library, including databases, attachments, and the thumbnail cache. Separate progress bars show the unpinned item count, image payloads including pinned images, and combined payloads belonging to unpinned entries. Shared blobs count once in each applicable budget. Count and payload budgets currently have no Settings editors.
 - **Unlimited** means no age-based expiration. The item and payload limits still apply. SQLite metadata, indexes, journals, and filesystem overhead mean these payload budgets are not a strict cap on the entire application-support directory size.
 
 See the [primary-source competitor comparison and engineering recommendations](docs/competitive-comparison.md).

@@ -60,6 +60,24 @@ extension MacClippyClipboardStore {
         try pendingDeletions(limit: 128)
     }
 
+    /// A successful pin supersedes earlier deletions of this live record. Leave
+    /// blob candidates for replay to check against their current owners.
+    public func preserveRecordForPin(_ id: RecordID, writePin: () throws -> Void) throws {
+        try database.queue.write { connection in
+            guard try Int.fetchOne(connection, sql: "SELECT 1 FROM clipboard_records WHERE id = ?",
+                                   arguments: [id.rawValue]) != nil else {
+                throw MacClippyStoreError.recordNotFound
+            }
+            try connection.execute(
+                sql: "DELETE FROM clipboard_deletion_records WHERE record_id = ?",
+                arguments: [id.rawValue]
+            )
+            // The pinboard has its own database. A failed board write rolls back
+            // the withdrawal, and the caller can acknowledge only after commit.
+            try writePin()
+        }
+    }
+
     /// Reads a bounded page of pending deletion operations. Recovery callers
     /// should process page zero repeatedly because successful operations are
     /// removed from the journal as they complete.

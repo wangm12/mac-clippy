@@ -56,18 +56,19 @@ final class MacClippyLateWorkflowTests: XCTestCase {
 
     @MainActor
     func testExplicitSnippetPreviewNavigatesFromDisplayedID() throws {
-        let snippets = try ["A", "B", "C"].map { try runtime.createSnippet(name: $0, trigger: nil, body: $0) }
+        for name in ["A", "B", "C"] { _ = try runtime.createSnippet(name: name, trigger: nil, body: name) }
+        let snippets = try runtime.snippets()
         let controller = prepareController()
         defer { controller.cleanup() }
         controller.model.selectSnippetsFilter()
-        controller.model.snippets = snippets
-        controller.model.filteredSnippets = snippets
+        MacClippyTestWait.until(
+            { controller.model.visibleSnippets.map(\.id) == snippets.map(\.id) }, failOnTimeout: true)
         controller.model.focusedIndex = 1
         controller.showPreview(for: .snippet(snippets[0].id))
-        MacClippyTestWait.until({ self.previewText(controller) == "A" }, failOnTimeout: true)
+        MacClippyTestWait.until({ self.previewText(controller) == snippets[0].snippet.body }, failOnTimeout: true)
         XCTAssertEqual(controller.model.focusedSnippet?.id, snippets[1].id)
         controller.moveFocusedPreview(direction: .right)
-        MacClippyTestWait.until({ self.previewText(controller) == "B" }, failOnTimeout: true)
+        MacClippyTestWait.until({ self.previewText(controller) == snippets[1].snippet.body }, failOnTimeout: true)
         XCTAssertEqual(controller.model.focusedSnippet?.id, snippets[1].id)
         XCTAssertEqual(controller.previewTarget, .snippet(snippets[1].id))
     }
@@ -95,15 +96,16 @@ final class MacClippyLateWorkflowTests: XCTestCase {
 
     @MainActor
     func testPickerArrowsAfterSnippetPreviewCloseAdvanceFromCurrentFocus() throws {
-        let snippets = try ["A", "B", "C"].map { try runtime.createSnippet(name: $0, trigger: nil, body: $0) }
+        for name in ["A", "B", "C"] { _ = try runtime.createSnippet(name: name, trigger: nil, body: name) }
+        let snippets = try runtime.snippets()
         for initialIndex in [0, 1] {
             let controller = prepareController()
             controller.model.selectSnippetsFilter()
-            controller.model.snippets = snippets
-            controller.model.filteredSnippets = snippets
+            MacClippyTestWait.until(
+                { controller.model.visibleSnippets.map(\.id) == snippets.map(\.id) }, failOnTimeout: true)
             controller.model.focusedIndex = initialIndex
             controller.showPreview(for: .snippet(snippets[0].id))
-            MacClippyTestWait.until({ self.previewText(controller) == "A" }, failOnTimeout: true)
+            MacClippyTestWait.until({ self.previewText(controller) == snippets[0].snippet.body }, failOnTimeout: true)
             controller.hidePreview()
             let events = try [rightEvent(controller), rightEvent(controller)]
             for (step, event) in events.enumerated() {

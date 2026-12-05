@@ -64,54 +64,109 @@ extension AppDelegate {
 
     func searchE2EUI(
         _ request: MacClippyE2EControlRequest,
-        acceptedAt: UInt64
+        acceptedAt _: UInt64
     ) async -> MacClippyE2EControlResponse {
         guard let controller = dockController,
               let query = request.query,
               !query.isEmpty else {
             return MacClippyE2EControlResponse(isOK: false, errorCode: "search-query-required")
         }
-        activateE2EForVisibleUI(controller)
-        if controller.panel?.isVisible != true {
-            controller.show()
-        }
-        guard await waitForE2EPanel(controller) else {
+        guard let panel = await prepareNativeSearchPanel(controller) else {
             return MacClippyE2EControlResponse(isOK: false, errorCode: "panel-interactive-timeout")
         }
+        if let requiredID = request.recordID,
+           controller.model.visibleItems.contains(where: { $0.id.rawValue == requiredID }) {
+            return MacClippyE2EControlResponse(isOK: false, errorCode: "search-target-already-on-initial-page")
+        }
         controller.enterSearchMode()
-        guard await prepareE2EModelSearch(controller, query: query) else {
-            return MacClippyE2EControlResponse(isOK: false, errorCode: "ui-search-transition-timeout")
+        guard let editor = await waitForNativeSearchEditor(controller), editor.string.isEmpty else {
+            return MacClippyE2EControlResponse(isOK: false, errorCode: "search-field-not-ready")
         }
-        let deadline = DispatchTime.now().uptimeNanoseconds
-            + UInt64(max(1, min(request.timeoutSeconds ?? 30, 120)) * 1_000_000_000)
+        guard let (firstKeyAt, finalKeyAt) = typeSearchQuery(query, in: panel, editor: editor) else {
+            return MacClippyE2EControlResponse(isOK: false, errorCode: "search-key-not-delivered")
+        }
+        let deadline = finalKeyAt + UInt64(max(1, min(request.timeoutSeconds ?? 30, 120)) * 1_000_000_000)
         while DispatchTime.now().uptimeNanoseconds < deadline {
-            if !controller.model.isLoading,
-               controller.model.query == query,
-               controller.model.historyQuery == query,
-               controller.panel?.isVisible == true,
-               controller.panel?.isKeyWindow == true {
+            if !controller.model.isLoading, controller.model.historyQuery == query, controller.model.query == query,
+               panel.isVisible, panel.isKeyWindow, let contentView = panel.contentView {
                 await flushE2EPanelRendering(controller)
-                guard controller.model.historyQuery == query,
-                      !controller.model.isLoading,
-                      controller.panel?.isVisible == true,
-                      controller.panel?.isKeyWindow == true,
-                      controller.panel?.contentView?.window != nil else { continue }
-                let completed = DispatchTime.now().uptimeNanoseconds
                 let visibleItems = controller.model.visibleItems
-                return MacClippyE2EControlResponse(
-                    isOK: true,
-                    matchedRecordIDs: visibleItems.map { $0.id.rawValue },
-                    hitCount: visibleItems.count,
-                    visibleCount: visibleItems.count,
-                    elapsedMilliseconds: Double(completed - acceptedAt) / 1_000_000,
-                    uiLatencyMilliseconds: Double(completed - acceptedAt) / 1_000_000,
-                    panelVisible: true,
-                    searchCompleted: true
-                )
+                let firstID = visibleItems.first?.id.rawValue
+                if let requiredID = request.recordID, firstID != requiredID { continue }
+                if renderedSearchResult(in: contentView, firstID: firstID, panelFrame: panel.frame) {
+                    let completed = DispatchTime.now().uptimeNanoseconds
+                    return MacClippyE2EControlResponse(
+                        isOK: true, message: "native-field-editor",
+                        matchedRecordIDs: visibleItems.map { $0.id.rawValue },
+                        hitCount: visibleItems.count, visibleCount: visibleItems.count,
+                        elapsedMilliseconds: Double(completed - firstKeyAt) / 1_000_000,
+                        uiLatencyMilliseconds: Double(completed - finalKeyAt) / 1_000_000,
+                        panelVisible: true, searchCompleted: true
+                    )
+                }
             }
-            try? await Task.sleep(nanoseconds: 10_000_000)
+            try? await Task.sleep(nanoseconds: 5_000_000)
         }
-        return MacClippyE2EControlResponse(isOK: false, errorCode: "ui-search-timeout")
+        let detail = "field=\(editor.string) query=\(controller.model.query) applied=\(controller.model.historyQuery)"
+        return MacClippyE2EControlResponse(isOK: false, errorCode: "ui-search-timeout", message: detail)
+    }
+
+    private func prepareNativeSearchPanel(_ controller: MacClippyDockController) async -> NSPanel? {
+        activateE2EForVisibleUI(controller)
+        if controller.panel?.isVisible != true { controller.show() }
+        if !controller.model.query.isEmpty { controller.model.clearSearchQuery() }
+        guard await waitForE2EPanel(controller), await waitForE2ESearch(controller, query: "") else { return nil }
+        return controller.panel
+    }
+
+    private func typeSearchQuery(_ query: String, in panel: NSPanel, editor: NSTextView) -> (UInt64, UInt64)? {
+        let firstKeyAt = DispatchTime.now().uptimeNanoseconds
+        var finalKeyAt = firstKeyAt
+        for character in query {
+            let text = String(character)
+            guard let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: panel.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text,
+                isARepeat: false, keyCode: 0
+            ), panel.isKeyWindow, panel.firstResponder === editor else {
+                return nil
+            }
+            finalKeyAt = DispatchTime.now().uptimeNanoseconds
+            panel.sendEvent(event)
+        }
+        return (firstKeyAt, finalKeyAt)
+    }
+
+    private func waitForNativeSearchEditor(_ controller: MacClippyDockController) async -> NSTextView? {
+        let deadline = DispatchTime.now().uptimeNanoseconds + 5_000_000_000
+        while DispatchTime.now().uptimeNanoseconds < deadline {
+            if let panel = controller.panel, panel.isKeyWindow, let view = panel.contentView,
+               let field = controller.firstTextField(in: view) as? MacClippyIMESearchField,
+               let editor = field.currentEditor() as? NSTextView, panel.firstResponder === editor {
+                return editor
+            }
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        return nil
+    }
+
+    private func renderedSearchResult(in view: NSView, firstID: String?, panelFrame: NSRect) -> Bool {
+        var pending: [Any] = view.accessibilityChildren() ?? []
+        while let child = pending.popLast() {
+            // SwiftUI exposes dynamic AX nodes that implement these selectors
+            // without declaring conformance to AppKit's entire accessibility protocol.
+            let element = child as AnyObject
+            let matches: Bool
+            if let firstID {
+                matches = element.accessibilityIdentifier?() == "clipboard-card-\(firstID)"
+            } else {
+                let value: Any? = element.accessibilityValue?()
+                matches = element.accessibilityLabel?() == "No matches" || value as? String == "No matches"
+            }
+            if matches, element.accessibilityFrame?().intersects(panelFrame) == true { return true }
+            pending.append(contentsOf: element.accessibilityChildren?() ?? [])
+        }
+        return false
     }
 
     func runE2EPreviewLoop(

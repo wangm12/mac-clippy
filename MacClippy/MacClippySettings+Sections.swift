@@ -26,6 +26,14 @@ extension MacClippySettingsView {
                 .frame(width: MacClippySettingsMetrics.historyPickerWidth)
             }
             if let storageUsage {
+                let count = MacClippyStorageCapPolicy.formattedCount(storageUsage.itemCount)
+                MacClippySettingsRow(
+                    title: "Library on disk",
+                    detail: "\(count) items · Includes databases, attachments, and thumbnails"
+                ) {
+                    Text(storageUsage.diskUsageLabel)
+                        .monospacedDigit()
+                }
                 ForEach(
                     MacClippyStorageDashboardPolicy.rows(from: storageUsage),
                     id: \.kind
@@ -37,6 +45,12 @@ extension MacClippySettingsView {
                         ProgressView(value: min(max(row.fraction, 0), 1))
                             .frame(width: 120)
                     }
+                }
+                if storageUsage.unprotectedHistory == nil {
+                    MacClippySettingsNote(
+                        text: "Budget usage is unavailable. You can check the library in Storage Health.",
+                        tone: .info
+                    )
                 }
             }
             MacClippySettingsRow(

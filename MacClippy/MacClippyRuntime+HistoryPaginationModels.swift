@@ -23,24 +23,10 @@ final class MacClippyHistorySearchScope: Equatable, Sendable {
 
 struct MacClippySearchPageCursor: Equatable, Sendable {
     let indexRevision: Int64
-    let lastRank: Double?
-    let lastRowID: Int64?
+    let clipboardRevision: Int64
+    let query: MacClippySearchGrammar.Query
+    let before: MacClippyHistoryMatchCursor
     let structuredScope: MacClippyHistorySearchScope?
-
-    init(
-        indexRevision: Int64, lastRank: Double?, lastRowID: Int64?,
-        structuredScope: MacClippyHistorySearchScope? = nil
-    ) {
-        self.indexRevision = indexRevision
-        self.lastRank = lastRank
-        self.lastRowID = lastRowID
-        self.structuredScope = structuredScope
-    }
-
-    var searchCursor: MacClippySearchCursor? {
-        guard let lastRank, let lastRowID else { return nil }
-        return MacClippySearchCursor(rank: lastRank, rowID: lastRowID)
-    }
 }
 
 enum MacClippyHistoryPageError: Error, Equatable {

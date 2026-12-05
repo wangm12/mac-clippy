@@ -127,10 +127,10 @@ final class MacClippyCardThumbnailLoader: @unchecked Sendable {
         lock.lock()
         let pending = Array(flights.values)
         flights.removeAll()
-        lock.unlock()
-        queue.cancelAllOperations()
         cache.removeAllObjects()
+        lock.unlock()
         for flight in pending {
+            flight.operation.cancel()
             flight.accounting.markFinished()
             let waiters = flight.waiters
             flight.waiters = [:]
@@ -180,8 +180,8 @@ final class MacClippyCardThumbnailLoader: @unchecked Sendable {
             existing.accounting.addWaiter()
             existing.waiters[waiterID] = completion
             lock.unlock()
-            return MacClippyCardThumbnailWaiter { [weak self, existing] in
-                self?.releaseWaiter(key, waiterID: waiterID, flight: existing)
+            return MacClippyCardThumbnailWaiter { [weak self, weak existing] in
+                if let existing { self?.releaseWaiter(key, waiterID: waiterID, flight: existing) }
             }
         }
         if flights[key]?.operation.isCancelled == true {
@@ -193,39 +193,34 @@ final class MacClippyCardThumbnailLoader: @unchecked Sendable {
         flight.waiters[waiterID] = completion
         flights[key] = flight
         let operation = flight.operation
-        let loadImage = self.loadImage
-        let afterDecode = self.afterDecode
-        let diskCache = self.diskCache
-        let encodePNG = self.encodePNG
-        let decodePNG = self.decodePNG
-        operation.addExecutionBlock { [weak self] in
-            guard let self else { return }
-            guard !operation.isCancelled else {
-                self.finish(key, flight: flight, image: nil)
-                return
-            }
-            if let diskCache,
-               let png = diskCache.pngData(id: id, maxPixelSize: key.maxPixelSize),
-               let cached = decodePNG(png) {
-                self.finish(key, flight: flight, image: cached)
-                return
-            }
-            let isCancelled: @Sendable () -> Bool = {
-                operation.isCancelled
-            }
-            let image = loadImage(id, key.maxPixelSize, isCancelled)
-            afterDecode()
-            if let image, !operation.isCancelled, let png = encodePNG(image) {
-                try? diskCache?.store(png, id: id, maxPixelSize: key.maxPixelSize)
-            }
-            self.finish(key, flight: flight, image: image)
+        operation.addExecutionBlock { [weak self, weak flight] in
+            guard let flight else { return }
+            self?.decodeThumbnail(key, flight: flight)
         }
         lock.unlock()
         queue.addOperation(operation)
 
-        return MacClippyCardThumbnailWaiter { [weak self, flight] in
-            self?.releaseWaiter(key, waiterID: waiterID, flight: flight)
+        return MacClippyCardThumbnailWaiter { [weak self, weak flight] in
+            if let flight { self?.releaseWaiter(key, waiterID: waiterID, flight: flight) }
         }
+    }
+
+    private func decodeThumbnail(_ key: RequestKey, flight: Flight) {
+        let operation = flight.operation
+        guard !operation.isCancelled else {
+            finish(key, flight: flight, image: nil)
+            return
+        }
+        if let png = diskCache?.pngData(id: key.id, maxPixelSize: key.maxPixelSize), let image = decodePNG(png) {
+            finish(key, flight: flight, image: image)
+            return
+        }
+        let image = loadImage(key.id, key.maxPixelSize, { operation.isCancelled })
+        afterDecode()
+        if let image, !operation.isCancelled, let diskCache, let png = encodePNG(image) {
+            try? diskCache.store(png, id: key.id, maxPixelSize: key.maxPixelSize)
+        }
+        finish(key, flight: flight, image: image)
     }
 
     private func releaseWaiter(_ key: RequestKey, waiterID: UUID, flight originFlight: Flight) {

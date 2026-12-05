@@ -215,7 +215,7 @@ extension MacClippyCoreTests {
         XCTAssertEqual(try store.metas(for: [record.id]).first?.customLabel, "kept")
     }
 
-    func testItemRetentionCountsOnlyRecordsActuallyDeleted() throws {
+    func testItemRetentionExcludesCurrentlyPinnedRecordsFromBudget() throws {
         let store = try clipboardStore()
         let search = try searchStore()
         let root = try temporaryDirectory()
@@ -235,7 +235,31 @@ extension MacClippyCoreTests {
 
         XCTAssertNoThrow(try store.body(for: oldest.id))
         XCTAssertThrowsError(try store.body(for: middle.id))
-        XCTAssertThrowsError(try store.body(for: newest.id))
+        XCTAssertEqual(try store.body(for: newest.id), .text("newest"))
+    }
+
+    func testPinningAnotherItemBeforeCommitCanSatisfyItemQuota() throws {
+        let store = try clipboardStore()
+        let search = try searchStore()
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let blobs = try BlobStore(rootURL: root, key: testKey())
+        let boards = try PinboardStore(database: MacClippyDatabase(inMemory: true), deviceKey: testKey())
+        let board = try boards.create(name: "Protected")
+        let records = try (1...3).map { i in
+            try store.append(.text("entry \(i)"), now: Date(timeIntervalSince1970: Double(i)))
+        }
+
+        try RetentionPolicy(maxItems: 2).enforce(
+            store: store, blobs: blobs, search: search,
+            withCommitFence: { commit in
+                try boards.addItem(records[2].id, to: board.id)
+                try commit()
+            },
+            protectedIDsProvider: { try PinboardStore.protectedIDs(from: boards) }
+        )
+
+        XCTAssertEqual(try store.metas(for: records.map(\.id)).map(\.id), records.map(\.id))
     }
 
     func testItemRetentionRetriesAfterARevalidatedFinalPageCandidateChanges() throws {

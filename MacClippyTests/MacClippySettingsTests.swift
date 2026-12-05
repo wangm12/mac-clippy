@@ -110,15 +110,15 @@ final class MacClippySettingsTests: XCTestCase {
         XCTAssertEqual(
             MacClippyStorageDashboardPolicy.rows(
                 from: MacClippyStorageUsage(
-                    itemCount: 0,
-                    imageBytes: 0,
+                    itemCount: 0, imageBytes: 0,
                     totalBytes: 0,
                     maxItems: MacClippyStorageCapPolicy.defaultMaxItems,
                     maxImageBytes: Int64(MacClippyStorageCapPolicy.defaultMaxImageMegabytes) * 1_024 * 1_024,
-                    maxTotalBytes: Int64(MacClippyStorageCapPolicy.defaultMaxHistoryMegabytes) * 1_024 * 1_024
+                    maxTotalBytes: Int64(MacClippyStorageCapPolicy.defaultMaxHistoryMegabytes) * 1_024 * 1_024,
+                    unprotectedHistory: .init(itemCount: 0, payloadBytes: 0)
                 )
             ).map(\.title),
-            ["Items in library", "Images", "On disk"]
+            ["Unpinned items", "Image payloads (including pinned)", "Unpinned history payloads"]
         )
     }
 

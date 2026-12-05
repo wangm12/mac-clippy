@@ -12,11 +12,11 @@ extension MacClippyDockView {
             hasMore = model.historyHasMore
             count = model.visibleItems.count
         case .pinboard:
-            isLoading = model.pinboardSearchIsLoading
+            isLoading = model.isLoadingVisibleTab
             hasMore = model.pinboardSearchHasMore
             count = model.visibleItems.count
         case .snippets:
-            isLoading = false
+            isLoading = model.isLoadingSnippets
             hasMore = false
             count = model.visibleSnippets.count
         }
@@ -63,13 +63,13 @@ extension MacClippyDockView {
     private var carouselContent: some View {
         let visibleItems = model.visibleItems
         let visibleSnippets = model.visibleSnippets
-        if model.isLoading && visibleItems.isEmpty && visibleSnippets.isEmpty {
+        if model.isLoadingVisibleTab && visibleItems.isEmpty && visibleSnippets.isEmpty {
             ProgressView()
                 .controlSize(.small)
                 .tint(MacClippyDockTheme.accentColor)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .accessibilityLabel("Loading clipboard history")
-        } else if let errorMessage = model.historyLoadError, visibleItems.isEmpty {
+        } else if model.selectedTab == .history, let errorMessage = model.historyLoadError, visibleItems.isEmpty {
             VStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(MacClippyDockTheme.accentColor)
@@ -91,13 +91,7 @@ extension MacClippyDockView {
                     .font(.caption)
                     .foregroundStyle(MacClippyDockTheme.mutedColor)
                     .multilineTextAlignment(.center)
-                Button("Retry") {
-                    if model.selectedTab == .history {
-                        model.retryCurrentPage()
-                    } else {
-                        model.retryCurrentPage()
-                    }
-                }
+                Button("Retry", action: model.retryCurrentPage)
                 .buttonStyle(.bordered)
                     .controlSize(.small)
             }

@@ -170,12 +170,12 @@ extension MacClippyDockView {
         )
     }
 
-    private func clipboardCardButton(
+    @ViewBuilder private func clipboardCardButton(
         item: MacClippyHistoryEntry,
         index: Int,
         context: MacClippyClipboardCardContext
     ) -> some View {
-        Button {
+        let button = Button {
             handleCardClick(
                 clickCount: 1,
                 modifiers: currentModifierFlags(),
@@ -205,13 +205,24 @@ extension MacClippyDockView {
         .contextMenu {
             itemContextMenu(item)
         }
-        .onDrag {
-            cardDragProvider(for: item)
-        } preview: {
-            MacClippyCardDragPreview(
-                context: context,
-                thumbnail: cachedCardDragThumbnail(for: item)
-            )
+        if item.contentKind == .files, item.fileURLs.count > 1 {
+            button.overlay {
+                MacClippyFileCardDragSource(recordID: item.id, urls: item.fileURLs) { count, modifiers in
+                    handleCardClick(clickCount: count, modifiers: modifiers, target: .item(item.id),
+                                    focus: { model.focusAndSelect(item) },
+                                    selection: selectionHandler(for: item, index: index))
+                }
+                .accessibilityHidden(true)
+            }
+        } else {
+            button.onDrag {
+                cardDragProvider(for: item)
+            } preview: {
+                MacClippyCardDragPreview(
+                    context: context,
+                    thumbnail: cachedCardDragThumbnail(for: item)
+                )
+            }
         }
     }
 
@@ -256,6 +267,9 @@ extension MacClippyDockView {
     ) -> some View {
         let styled = content
             .foregroundStyle(MacClippyDockTheme.textColor)
+#if MACCLIPPY_E2E
+            .accessibilityIdentifier("clipboard-card-\(context.item.id.rawValue)")
+#endif
             .accessibilityLabel(cardAccessibilityLabel(context: context))
             .accessibilityHint(cardAccessibilityHint(context: context) ?? "")
             .accessibilityAddTraits(context.isSelected ? .isSelected : [])

@@ -11,11 +11,17 @@ final class MacClippySettingsDefaultsProvider: ObservableObject {
 
 @MainActor
 struct MacClippySettingsDefaultsHost: View {
-    @ObservedObject var provider: MacClippySettingsDefaultsProvider
+    let delegate: AppDelegate
+    @ObservedObject private var provider: MacClippySettingsDefaultsProvider
+
+    init(delegate: AppDelegate) {
+        self.delegate = delegate
+        self.provider = delegate.settingsDefaultsProvider
+    }
 
     var body: some View {
         if let defaults = provider.defaults {
-            MacClippySettingsView(defaults: defaults)
+            MacClippySettingsView(delegate: delegate, defaults: defaults)
                 .defaultAppStorage(defaults)
         } else {
             ProgressView()

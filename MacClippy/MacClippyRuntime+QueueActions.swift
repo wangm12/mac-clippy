@@ -4,6 +4,13 @@ import Foundation
 import MacClippyCore
 import MacClippyPlatform
 
+struct MacClippyQueuedPasteReadFailure: Error {
+    let cause: Error
+    let injectedCount: Int
+    let unavailableCount: Int
+    let remainingCount: Int
+}
+
 private struct MacClippyPasteExecutionContext {
     let targetProcessIdentifier: Int32?
     let beforePaste: (() -> Bool)?
@@ -163,16 +170,24 @@ extension MacClippyRuntime {
             }
 
             onProgress?(index + 1, ids.count)
-            let attempt = try attemptQueuedPaste(
-                id: id,
-                knownKinds: knownKinds,
-                beforePaste: index == 0 ? context.beforePaste : nil,
-                execution: QueuedPasteExecution(
-                    shouldCancel: shouldCancel,
-                    sideEffectGate: sideEffectGate,
-                    targetProcessIdentifier: context.targetProcessIdentifier
+            let attempt: MacClippyQueuedPasteAttempt
+            do {
+                attempt = try attemptQueuedPaste(
+                    id: id,
+                    knownKinds: knownKinds,
+                    beforePaste: progress.injectedIDs.isEmpty ? context.beforePaste : nil,
+                    execution: QueuedPasteExecution(
+                        shouldCancel: shouldCancel,
+                        sideEffectGate: sideEffectGate,
+                        targetProcessIdentifier: context.targetProcessIdentifier
+                    )
                 )
-            )
+            } catch {
+                throw MacClippyQueuedPasteReadFailure(
+                    cause: error, injectedCount: progress.injectedIDs.count,
+                    unavailableCount: progress.unavailableIDs.count, remainingCount: ids.count - index
+                )
+            }
             if let terminalResult = progress.record(
                 attempt,
                 id: id,

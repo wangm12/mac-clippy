@@ -170,9 +170,7 @@ extension MacClippyRuntime {
         var bodyMetas: [ClipboardItemMeta] = []
         bodyMetas.reserveCapacity(metas.count)
         for meta in metas {
-            // Visible pages stay on meta+preview for every stored kind.
-            // Decrypt envelopes and clipboard_representations only when
-            // contentKind is missing; copy/paste and details still decode.
+            // Older rows can lack the content kind or the stored file URLs needed for dragging.
             guard let entry = metadataOnlyHistoryEntry(for: meta) else {
                 bodyMetas.append(meta)
                 continue

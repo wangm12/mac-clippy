@@ -22,7 +22,7 @@ extension MacClippyDockModel {
             hasVisibleSnapshot: !historyItems.isEmpty
         )
         clearHistoryError()
-        clearPageError()
+        if selectedTab == .history { clearPageError() }
 
         let workItem = DispatchWorkItem { [weak self, runtimeReference, cancellationToken] in
             guard !cancellationToken.isCancelled else { return }
@@ -58,11 +58,17 @@ extension MacClippyDockModel {
         guard !cancellationToken.isCancelled,
               self.requestID == requestID,
               historyLoadGeneration == historyGeneration else { return }
+        if case let .failure(error) = result, error is MacClippyHistoryPageError, selectedTab == .history {
+            // Capture or OCR committed while this first page was being read. Coalesce the new revision
+            // with any pending keystroke instead of publishing a transient failure on the panel.
+            scheduleReload()
+            return
+        }
         isLoading = false
         switch result {
         case let .success(page):
             clearHistoryError()
-            clearPageError()
+            if selectedTab == .history { clearPageError() }
             historyItems = page.items
             historyPageToken = page.nextPageToken
             historyHasMore = page.nextPageToken != nil
@@ -70,6 +76,7 @@ extension MacClippyDockModel {
             if selectedTab == .history {
                 focusedIndex = min(focusedIndex, max(0, currentCount - 1))
                 rebindSelection()
+                if selection.isEmpty, currentCount > 0 { focusSelection(at: focusedIndex) }
                 recomputeDedupRuns()
             }
         case let .failure(error):
@@ -79,7 +86,7 @@ extension MacClippyDockModel {
             )
             if historyItems.isEmpty {
                 historyLoadError = message
-            } else {
+            } else if selectedTab == .history {
                 pageError = message
             }
         }

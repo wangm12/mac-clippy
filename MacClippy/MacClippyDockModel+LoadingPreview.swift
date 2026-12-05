@@ -5,25 +5,6 @@ import SwiftUI
 import MacClippyCore
 import MacClippyPlatform
 
-private func macClippyLoadDockSnapshot(
-    runtime: MacClippyRuntime,
-    query: String,
-    includeStaticData: Bool,
-    cancellationToken: MacClippyCancellationToken
-) -> Result<MacClippyDockModel.Snapshot, Error> {
-    Result {
-        MacClippyDockModel.Snapshot(
-            history: try runtime.historyPage(
-                limit: MacClippyDockHistoryPaginationPolicy.pageSize,
-                query: query,
-                shouldCancel: { cancellationToken.isCancelled }
-            ),
-            snippets: includeStaticData ? try runtime.snippets() : nil,
-            pinboards: includeStaticData ? try runtime.pinboards() : nil
-        )
-    }
-}
-
 extension MacClippyDockModel {
     func handleExternalHistoryChange() {
         guard MacClippyDockHistoryRefreshPolicy.shouldReloadForExternalHistoryChange(
@@ -65,8 +46,7 @@ extension MacClippyDockModel {
                     source: pinboards.first(where: { $0.id == id })?.items ?? [],
                     searchBoardID: pinboardSearchBoardID,
                     searchQuery: pinboardSearchQuery,
-                    searchItems: pinboardSearchItems,
-                    isLoading: pinboardSearchIsLoading
+                    searchItems: pinboardSearchItems
                 )
             )
         }
@@ -196,90 +176,74 @@ extension MacClippyDockModel {
     var currentSessionGeneration: UInt { sessionGeneration }
 
     func reload(includeStaticData: Bool = true) {
-        reloadTask?.cancel()
-        reloadTask = nil
-        reloadWorkItem?.cancel()
-        reloadCancellationToken?.cancel()
-        resetHistoryPaginationForReload()
-        let cancellationToken = MacClippyCancellationToken()
-        reloadCancellationToken = cancellationToken
-        requestID += 1
-        let currentRequestID = requestID
-        let currentHistoryGeneration = historyLoadGeneration
+        restartHistoryQuery()
+        guard includeStaticData else { return }
         pinboardLoadGeneration &+= 1
         pinboardLoadingIDs.removeAll()
         pinboardItemPageRetryToken = nil
-        resetPinboardSearchState()
-        let query = query
-        let runtimeReference = runtime
-        isLoading = MacClippyDockSessionOpenPolicy.shouldPublishLoading(
-            hasVisibleSnapshot: !historyItems.isEmpty
-        )
-        clearHistoryError()
-        clearPageError()
+        snippetsNeedReload = true
+        snippetLoadRequestID &+= 1
+        isLoadingSnippets = false
+        if selectedTab == .snippets { loadSnippetsIfNeeded() }
 
-        let workItem = DispatchWorkItem { [weak self, runtimeReference, cancellationToken] in
-            guard !cancellationToken.isCancelled else { return }
-            let result = macClippyLoadDockSnapshot(
-                runtime: runtimeReference,
-                query: query,
-                includeStaticData: includeStaticData,
-                cancellationToken: cancellationToken
-            )
-            guard !cancellationToken.isCancelled else { return }
-            MacClippyMainHop.async { [weak self] in
-                guard let self,
-                      !cancellationToken.isCancelled,
-                      self.requestID == currentRequestID,
-                      self.historyLoadGeneration == currentHistoryGeneration else { return }
-                self.isLoading = false
-                self.applyReloadResult(result, query: query)
+        let generation = pinboardLoadGeneration
+        let session = sessionGeneration
+        let runtime = runtime
+        let catalogQueue = workQueue
+        // Start reading board headers after the first history page has been handed to the UI.
+        // Subsequent typing can cancel the history request independently of the catalog.
+        reloadQueue.async { [weak self] in
+            catalogQueue.async { [weak self] in
+                let result = Result { try runtime.pinboardSummaries() }
+                MacClippyMainHop.async { [weak self] in
+                    guard let self, self.sessionGeneration == session,
+                          self.pinboardLoadGeneration == generation else { return }
+                    switch result {
+                    case let .success(boards):
+                        self.pinboards = boards
+                        self.reconcileSelectedTab()
+                        if case .pinboard = self.selectedTab { self.schedulePinboardSearch() }
+                    case let .failure(error):
+                        self.setActionError(MacClippyUserFacingError.message(
+                            for: error, fallback: MacClippyUserFacingError.historyLoad
+                        ))
+                    }
+                }
             }
         }
-        reloadWorkItem = MacClippyDispatchWorkItem(workItem)
-        reloadQueue.async(execute: workItem)
     }
 
-    private func applyReloadResult(
-        _ result: Result<Snapshot, Error>,
-        query: String
-    ) {
-        switch result {
-        case let .success(snapshot):
-            clearHistoryError()
-            clearPageError()
-            historyItems = snapshot.history.items
-            historyPageToken = snapshot.history.nextPageToken
-            historyHasMore = snapshot.history.nextPageToken != nil
-            historyQuery = query
-            if let snippets = snapshot.snippets {
-                self.snippets = snippets
-                scheduleSnippetFilter()
+    func loadSnippetsIfNeeded() {
+        guard selectedTab == .snippets, snippetsNeedReload, !isLoadingSnippets else { return }
+        isLoadingSnippets = true
+        let request = snippetLoadRequestID
+        let session = sessionGeneration
+        let runtime = runtime
+        workQueue.async { [weak self] in
+            let result = Result { try runtime.snippets() }
+            MacClippyMainHop.async { [weak self] in
+                guard let self, self.sessionGeneration == session, self.snippetLoadRequestID == request else { return }
+                self.isLoadingSnippets = false
+                switch result {
+                case let .success(entries):
+                    self.snippetsNeedReload = false
+                    self.snippets = entries
+                    self.scheduleSnippetFilter()
+                case let .failure(error):
+                    guard self.selectedTab == .snippets else { return }
+                    self.pageError = MacClippyUserFacingError.message(
+                        for: error, fallback: MacClippyUserFacingError.historyLoad
+                    )
+                }
             }
-            if let pinboards = snapshot.pinboards {
-                self.pinboards = pinboards
-            }
-            if case .pinboard = selectedTab,
-               !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                schedulePinboardSearch()
-            }
-            reconcileSelectedTab()
-            focusedIndex = min(focusedIndex, max(0, currentCount - 1))
-            rebindSelection()
-            if selection.isEmpty, currentCount > 0, selectedTab != .snippets {
-                focusSelection(at: focusedIndex)
-            }
-            recomputeDedupRuns()
-        case let .failure(error):
-            // Keep the last successful snapshot visible. A transient
-            // query/database failure should not destroy current content;
-            // the error banner and next reload provide recovery.
-            let message = MacClippyUserFacingError.message(for: error, fallback: MacClippyUserFacingError.historyLoad)
-            if historyItems.isEmpty {
-                historyLoadError = message
-            } else {
-                pageError = message
-            }
+        }
+    }
+
+    var isLoadingVisibleTab: Bool {
+        switch selectedTab {
+        case .history: return isLoading
+        case .snippets: return isLoadingSnippets
+        case let .pinboard(id): return isAwaitingPinboardSearch || pinboardLoadingIDs.contains(id)
         }
     }
 
@@ -293,10 +257,6 @@ extension MacClippyDockModel {
 
     func scheduleReload() {
         reloadTask?.cancel()
-        // Search filtering for snippets and pinboards is local. Only history
-        // needs a database query when the user types; Pinboard queries use a
-        // bounded Runtime scan so matches outside the initial 64 cards are
-        // still searchable without reloading every static surface.
         guard selectedTab == .history || isPinboardTab else { return }
         let signpostID = MacClippyPerformance.begin("search_keystroke")
         let runReload: () -> Void = { [weak self] in

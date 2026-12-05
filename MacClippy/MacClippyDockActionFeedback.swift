@@ -38,31 +38,13 @@ enum MacClippyDockActionFeedback: Equatable {
     // required a manual Cmd+V (Accessibility unavailable), matching .pasted.
     case transformedCopied(name: String)
     case transformedPasted(name: String, manual: Bool)
-    // Mixed-content sequential queue paste feedback. Distinct from Paste all
-    // (which merges homogeneous text into one paste): Queue paste injects a
-    // separate Cmd+V per record in visual order so mixed selections can each
-    // be consumed by the target app. Full success closes the dock via the
-    // existing completion; partial/manual outcomes keep the dock open so the
-    // explicit result is visible.
-    //
-    // .queuePasteCompleted is full success: every selected record was either
-    // injected or explicitly unavailable, and no manual-paste stop occurred.
-    // injectedCount records were actually pasted (frequency bumped).
-    // unavailableCount records were missing/malformed and reported explicitly;
-    // when unavailableCount is 0 this is a clean full success.
+    // Queued operations report events already posted separately from skipped and unattempted records.
     case queuePasteCompleted(injectedCount: Int, unavailableCount: Int)
-    // .queuePastePartial is partial completion: some records were injected and
-    // some were unavailable, but the queue finished without a manual stop. The
-    // dock stays open so the user can see exactly what was not pasted.
     case queuePastePartial(
         injectedCount: Int, unavailableCount: Int, unavailableKinds: [MacClippyDockMultiPastePolicy.Kind])
-    // .queuePasteManualStop is a manual-paste stop: the injector prepared the
-    // current record but could not post its Cmd+V event, so the queue stopped without
-    // claiming the current or any remaining ID injected. remainingCount is the
-    // current ID plus every not-yet-attempted ID. The dock stays open so the
-    // user can see the unconsumed IDs.
-    case queuePasteManualStop(injectedCount: Int, remainingCount: Int)
-    case queuePasteCancelled(injectedCount: Int, remainingCount: Int)
+    case queuePasteManualStop(injectedCount: Int, remainingCount: Int, unavailableCount: Int)
+    case queuePasteCancelled(injectedCount: Int, remainingCount: Int, unavailableCount: Int)
+    case queuePasteFailed(injectedCount: Int, remainingCount: Int, unavailableCount: Int, reason: String)
 
     var title: String {
         switch self {
@@ -84,13 +66,15 @@ enum MacClippyDockActionFeedback: Equatable {
             manual ? "Copied — press ⌘V to paste" : "Pasted \(name)"
         case .queuePasteCompleted(let injectedCount, let unavailableCount):
             unavailableCount == 0
-                ? "Queued \(injectedCount)" : "Queued \(injectedCount), \(unavailableCount) unavailable"
+                ? "Pasted \(injectedCount)" : "Pasted \(injectedCount), \(unavailableCount) unavailable"
         case .queuePastePartial(let injectedCount, let unavailableCount, _):
-            "Queued \(injectedCount), \(unavailableCount) unavailable"
-        case .queuePasteManualStop(let injectedCount, let remainingCount):
-            "Queued \(injectedCount), \(remainingCount) need manual paste"
-        case .queuePasteCancelled(let injectedCount, let remainingCount):
-            "Stopped after \(injectedCount), \(remainingCount) remain"
+            "Pasted \(injectedCount), \(unavailableCount) unavailable"
+        case .queuePasteManualStop(let pasted, let remaining, let unavailable):
+            Self.queueSummary(pasted, remaining, unavailable) + " · Press ⌘V for the next item"
+        case .queuePasteCancelled(let pasted, let remaining, let unavailable):
+            Self.queueSummary(pasted, remaining, unavailable) + " · Stopped"
+        case .queuePasteFailed(let pasted, let remaining, let unavailable, let reason):
+            Self.queueSummary(pasted, remaining, unavailable) + " · " + reason
         }
     }
 
@@ -101,7 +85,7 @@ enum MacClippyDockActionFeedback: Equatable {
             .queuePasteCompleted:
             "checkmark.circle.fill"
         case .multiPasteMixed, .multiPasteUnavailable, .batchPartial,
-            .queuePastePartial, .queuePasteManualStop, .queuePasteCancelled:
+            .queuePastePartial, .queuePasteManualStop, .queuePasteCancelled, .queuePasteFailed:
             "exclamationmark.triangle.fill"
         }
     }
@@ -118,15 +102,27 @@ enum MacClippyDockActionFeedback: Equatable {
     }
 
     var isScreenToastFeedback: Bool {
-        if isCopyFeedback { return true }
+        if isCopyFeedback || isIncompleteQueueFeedback { return true }
         return switch self {
         case .pasted, .transformedPasted, .queuePasteCompleted: true
         default: false
         }
     }
 
-    var toastDuration: TimeInterval {
+    var isIncompleteQueueFeedback: Bool {
         switch self {
+        case .queuePastePartial, .queuePasteManualStop, .queuePasteCancelled, .queuePasteFailed: true
+        default: false
+        }
+    }
+
+    private static func queueSummary(_ pasted: Int, _ remaining: Int, _ unavailable: Int) -> String {
+        "Pasted \(pasted), \(remaining) remaining" + (unavailable > 0 ? ", \(unavailable) unavailable" : "")
+    }
+
+    var toastDuration: TimeInterval {
+        if isIncompleteQueueFeedback { return 4 }
+        return switch self {
         case .pasted(manual: true), .transformedPasted(_, manual: true): 4
         default: 1.2
         }

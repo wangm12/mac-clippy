@@ -290,16 +290,17 @@ extension MacClippyRuntime {
                 guard seenIDs.insert(id).inserted else { continue }
                 if !presentIDs.contains(id) {
                     missingIDs.append(id)
-                } else if board.itemIDs.contains(id) {
-                    duplicateIDs.append(id)
                 } else {
                     // Per-item pin: collect a failure instead of aborting the
                     // whole batch so the UI can report exactly which items
                     // failed and never report a complete success for a partial
                     // batch.
                     do {
-                        try pinboardStore.addItem(id, to: pinboardID)
-                        pinnedIDs.append(id)
+                        if try pinRecordLocked(id, to: board) {
+                            pinnedIDs.append(id)
+                        } else {
+                            duplicateIDs.append(id)
+                        }
                     } catch {
                         failedIDs.append(id)
                     }

@@ -171,14 +171,7 @@ extension MacClippyBackup {
         let database = try MacClippyDatabase(url: url)
         do {
             try database.queue.write { connection in
-                let selectSQL = "SELECT rowid, envelope FROM \(table) WHERE envelope IS NOT NULL"
-                let rows = try Row.fetchAll(connection, sql: selectSQL)
-                let updateSQL = "UPDATE \(table) SET envelope = ? WHERE rowid = ?"
-                for row in rows {
-                    guard let rowID: Int64 = row["rowid"], let combined: Data = row["envelope"] else { continue }
-                    let resealed = try resealEnvelope(combined, from: sourceKey, to: targetKey)
-                    try connection.execute(sql: updateSQL, arguments: [resealed, rowID])
-                }
+                try rekeyEnvelopeColumn("envelope", in: table, on: connection, from: sourceKey, to: targetKey)
             }
             try database.queue.close()
         } catch {
@@ -214,26 +207,17 @@ extension MacClippyBackup {
         let recCols = try Row.fetchAll(connection, sql: "PRAGMA table_info(clipboard_records)")
         let hasRosterColumn = recCols.contains { ($0["name"] as String?) == "representation_refs_auth" }
 
-        let repRows = try Row.fetchAll(
-            connection,
-            sql: "SELECT rowid, payload FROM clipboard_representations WHERE payload IS NOT NULL"
+        try rekeyEnvelopeColumn(
+            "payload", in: "clipboard_representations", on: connection, from: sourceKey, to: targetKey
         )
-        for row in repRows {
-            guard let rowID: Int64 = row["rowid"], let payload: Data = row["payload"] else { continue }
-            let resealed = try resealEnvelope(payload, from: sourceKey, to: targetKey)
-            try connection.execute(
-                sql: "UPDATE clipboard_representations SET payload = ? WHERE rowid = ?",
-                arguments: [resealed, rowID]
-            )
-        }
-
         let rosterSelect = hasRosterColumn ? "representation_refs_auth" : "NULL AS representation_refs_auth"
-        let recordRows = try Row.fetchAll(
-            connection,
-            sql: "SELECT id, envelope, \(rosterSelect) FROM clipboard_records"
-        )
-        for row in recordRows {
-            guard let recordID: String = row["id"], let envelope: Data = row["envelope"] else { continue }
+        try forEachRekeyRow(
+            on: connection, table: "clipboard_records",
+            columns: "id, envelope, \(rosterSelect)", nonNullColumn: "envelope"
+        ) { _, row in
+            guard let recordID: String = row["id"], let envelope: Data = row["envelope"] else {
+                throw MacClippyBackupError.invalidManifest
+            }
             let resealedEnvelope = try resealEnvelope(envelope, from: sourceKey, to: targetKey)
             if hasRosterColumn, let oldRosterData: Data = row["representation_refs_auth"] {
                 let oldRoster = try MacClippyRepresentationRosterCodec.open(oldRosterData, key: sourceKey)
@@ -256,6 +240,41 @@ extension MacClippyBackup {
                     arguments: [resealedEnvelope, recordID]
                 )
             }
+        }
+    }
+
+    private static func rekeyEnvelopeColumn(
+        _ column: String, in table: String, on connection: Database,
+        from sourceKey: SymmetricKey, to targetKey: SymmetricKey
+    ) throws {
+        let update = try connection.makeStatement(sql: "UPDATE \(table) SET \(column) = ? WHERE rowid = ?")
+        try forEachRekeyRow(on: connection, table: table, columns: column, nonNullColumn: column) { rowID, row in
+            guard let payload: Data = row[column] else { throw MacClippyBackupError.invalidManifest }
+            let resealed = try resealEnvelope(payload, from: sourceKey, to: targetKey)
+            try update.execute(arguments: [resealed, rowID])
+        }
+    }
+
+    private static func forEachRekeyRow(
+        on connection: Database, table: String, columns: String, nonNullColumn: String,
+        _ update: (Int64, Row) throws -> Void
+    ) throws {
+        // Fetch only stable keys before updating the same table. A page of
+        // payloads could itself contain several very large clipboard entries.
+        let keys = "SELECT rowid FROM \(table) WHERE \(nonNullColumn) IS NOT NULL"
+        let page = " ORDER BY rowid LIMIT 128"
+        let payload = try connection.makeStatement(sql: "SELECT \(columns) FROM \(table) WHERE rowid = ?")
+        var rowIDs = try Int64.fetchAll(connection, sql: keys + page)
+        while let lastRowID = rowIDs.last {
+            for rowID in rowIDs {
+                try autoreleasepool {
+                    guard let row = try Row.fetchOne(payload, arguments: [rowID]) else {
+                        throw MacClippyBackupError.invalidManifest
+                    }
+                    try update(rowID, row)
+                }
+            }
+            rowIDs = try Int64.fetchAll(connection, sql: keys + " AND rowid > ?" + page, arguments: [lastRowID])
         }
     }
 

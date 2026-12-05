@@ -178,7 +178,7 @@ extension MacClippyRuntime {
                 if preferred.itemIDs.contains(id) {
                     try pinboardStore.removeItem(id, from: preferred.id)
                 } else {
-                    try pinboardStore.addItem(id, to: preferred.id)
+                    try pinRecordLocked(id, to: preferred)
                 }
                 return true
             }
@@ -188,7 +188,7 @@ extension MacClippyRuntime {
                 return true
             }
             guard let defaultBoard = boards.first else { return false }
-            try pinboardStore.addItem(id, to: defaultBoard.id)
+            try pinRecordLocked(id, to: defaultBoard)
             return true
         }
     }

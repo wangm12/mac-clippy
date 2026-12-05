@@ -71,28 +71,25 @@ final class MacClippyHistoryPaginationTests: XCTestCase {
         XCTAssertEqual(page.items.first?.isRemoteClipboard, true)
     }
 
-    func testBareSearchPagesPreserveFTSOrderWithoutRepeatingRecords() throws {
-        for index in 0..<20 {
-            let record = try runtime.appendTestRecord(.text("search page " + String(index)))
-            _ = try runtime.setCustomLabel(id: record.id, label: "search")
+    func testEqualScoreSearchReturnsNewestSixteenThenRemainingSixteenInOrder() throws {
+        var captured: [RecordID] = []
+        for index in 0..<32 {
+            let text = String(format: "equality fixture %02d", index)
+            let date = Date(timeIntervalSince1970: Double(index))
+            let item = try runtime.appendTestRecord(.text(text), sourceAppBundleID: nil, now: date)
+            try runtime.searchStore.upsert(id: item.id, text: text)
+            captured.append(item.id)
         }
 
-        XCTAssertEqual(try runtime.searchStore.search(query: "search page", limit: 64).count, 20)
-        let firstPage = try runtime.historyPage(limit: 16, query: "search page")
-        XCTAssertEqual(firstPage.items.count, 16)
-        guard let nextPageToken = firstPage.nextPageToken else {
-            XCTFail("expected a continuation token for a bare search")
-            return
+        for query in ["equality", "equality type:text"] {
+            let ordered = Array(captured.reversed())
+            let first = try runtime.historyPage(limit: 16, query: query)
+            XCTAssertEqual(first.items.map(\.id), Array(ordered.prefix(16)))
+            let second = try runtime.historyPage(limit: 16, query: query, pageToken: XCTUnwrap(first.nextPageToken))
+            XCTAssertEqual(second.items.map(\.id), Array(ordered.suffix(16)))
+            XCTAssertNil(second.nextPageToken)
+            XCTAssertEqual(try runtime.historyRecordIDs(query: query), ordered)
         }
-        let secondPage = try runtime.historyPage(
-            limit: 16,
-            query: "search page",
-            pageToken: nextPageToken
-        )
-
-        let allIDs = firstPage.items.map(\.id) + secondPage.items.map(\.id)
-        XCTAssertEqual(allIDs.count, 20)
-        XCTAssertEqual(Set(allIDs).count, 20)
     }
 
     func testBareSearchPageInvalidatesWhenSearchIndexChanges() throws {
@@ -227,6 +224,9 @@ final class MacClippyHistoryPaginationTests: XCTestCase {
         XCTAssertEqual(Set(allIDs).count, 20)
     }
 
+}
+
+extension MacClippyHistoryPaginationTests {
     @MainActor
     func testDockPrefetchesHistoryBeforeTheLastCardAndPreservesLoadedOrder() throws {
         for index in 0..<20 {

@@ -109,6 +109,55 @@ final class MacClippyCloudAndRuntimeHardeningTests: XCTestCase {
         })
     }
 
+    @MainActor
+    func testResidentBackupUsesDueDateAndRechecksOnWakeWithoutDuplicateRuns() throws {
+        let suite = "MacClippyCloudSchedule-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var date = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) + 30 * 86_400)
+        let manager = MacClippyCloudBackupManager(
+            defaults: defaults, keychain: .init(backend: MacClippyInMemoryKeychain()),
+            isAutomatedTestRun: false, now: { date }
+        )
+        defer { manager.stopScheduling() }
+        var completions: [@MainActor (Bool) -> Void] = []
+        manager.startScheduling { completions.append($0) }
+        manager.setICloudEnabled(true)
+        try manager.savePassphrase("scheduled test")
+        XCTAssertTrue(completions.isEmpty)
+        manager.setSchedule(.daily)
+        XCTAssertEqual(completions.count, 1)
+        manager.refreshBackupSchedule()
+        XCTAssertEqual(completions.count, 1)
+        completions[0](true)
+
+        let firstDeadline = date.addingTimeInterval(86_400)
+        let timer = try XCTUnwrap(manager.scheduledTimer)
+        XCTAssertEqual(timer.fireDate, firstDeadline)
+        date = firstDeadline
+        timer.fire()
+        XCTAssertEqual(completions.count, 2)
+        manager.refreshBackupSchedule()
+        XCTAssertEqual(completions.count, 2)
+        completions[1](true)
+
+        manager.setSchedule(.weekly)
+        let weeklyDeadline = date.addingTimeInterval(7 * 86_400)
+        XCTAssertEqual(manager.scheduledTimer?.fireDate, weeklyDeadline)
+        date = weeklyDeadline.addingTimeInterval(300)
+        manager.refreshBackupSchedule()
+        XCTAssertEqual(completions.count, 3)
+        completions[2](false)
+        XCTAssertLessThan(try XCTUnwrap(manager.lastBackupDate), date)
+        XCTAssertGreaterThan(try XCTUnwrap(manager.scheduledTimer).fireDate, date)
+
+        manager.setSchedule(.off)
+        XCTAssertNil(manager.scheduledTimer)
+        date = date.addingTimeInterval(8 * 86_400)
+        manager.refreshBackupSchedule()
+        XCTAssertEqual(completions.count, 3)
+    }
+
     func testGoogleDriveClientMakesZeroNetworkCallsWhenDisconnected() async throws {
         let keychain = MacClippyCloudBackupKeychain(backend: MacClippyInMemoryKeychain())
         let config = URLSessionConfiguration.ephemeral
@@ -258,4 +307,74 @@ private final class StubURLProtocol: URLProtocol {
     }
 
     override func stopLoading() {}
+}
+
+extension MacClippyCloudAndRuntimeHardeningTests {
+    @MainActor
+    func testManualBackupSpanningTheDeadlineFulfilsThatScheduledRun() throws {
+        let date = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) + 30 * 86_400)
+        var now = date
+        let suite = "CloudManualSchedule-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(date.timeIntervalSince1970, forKey: MacClippyCloudBackupManager.lastBackupKey)
+        let manager = MacClippyCloudBackupManager(
+            defaults: defaults, keychain: .init(backend: MacClippyInMemoryKeychain()),
+            isAutomatedTestRun: false, now: { now })
+        defer { manager.stopScheduling() }
+        try manager.savePassphrase("fixture")
+        manager.setICloudEnabled(true)
+        manager.setSchedule(.daily)
+        var scheduled: [@MainActor (Bool) -> Void] = []
+        manager.startScheduling { scheduled.append($0) }
+        let originalTimer = try XCTUnwrap(manager.scheduledTimer)
+        let manual = try XCTUnwrap(manager.beginCloudBackup())
+        XCTAssertNil(manager.beginCloudBackup())
+        now = date.addingTimeInterval(86_400)
+        originalTimer.fire()
+        manager.refreshBackupSchedule()
+        XCTAssertTrue(scheduled.isEmpty)
+        manager.finishCloudBackup(manual, succeeded: true)
+        XCTAssertEqual(manager.lastBackupDate, now)
+        XCTAssertTrue(scheduled.isEmpty)
+        now = now.addingTimeInterval(86_400)
+        try XCTUnwrap(manager.scheduledTimer).fire()
+        XCTAssertEqual(scheduled.count, 1)
+        XCTAssertNil(manager.beginCloudBackup())
+        scheduled[0](true)
+    }
+
+    @MainActor
+    func testRestartWaitsForStoppedCloudWorkAndRejectsItsLateCompletion() throws {
+        var now = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) + 30 * 86_400)
+        let suite = "CloudRestartSchedule-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let manager = MacClippyCloudBackupManager(
+            defaults: defaults, keychain: .init(backend: MacClippyInMemoryKeychain()),
+            isAutomatedTestRun: false, now: { now })
+        defer { manager.stopScheduling() }
+        try manager.savePassphrase("fixture")
+        manager.setICloudEnabled(true)
+        manager.setSchedule(.daily)
+        var scheduled: [@MainActor (Bool) -> Void] = []
+        manager.startScheduling { scheduled.append($0) }
+        let old = try XCTUnwrap(manager.activeBackupID)
+        manager.stopScheduling()
+        XCTAssertFalse(manager.isCurrentBackup(old))
+        manager.startScheduling { scheduled.append($0) }
+        manager.refreshBackupSchedule()
+        XCTAssertEqual(scheduled.count, 1)
+        XCTAssertNil(manager.beginCloudBackup())
+        scheduled[0](true)
+        XCTAssertNil(manager.lastBackupDate)
+        XCTAssertNil(defaults.object(forKey: MacClippyCloudBackupManager.lastBackupKey))
+        XCTAssertEqual(scheduled.count, 2)
+        now = now.addingTimeInterval(120)
+        scheduled[0](true)
+        XCTAssertNil(manager.lastBackupDate)
+        scheduled[1](true)
+        XCTAssertEqual(manager.lastBackupDate, now)
+        XCTAssertEqual(manager.scheduledTimer?.fireDate, now.addingTimeInterval(86_400))
+    }
 }

@@ -104,6 +104,12 @@ public enum MacClippyBackupArchive {
             shouldContinue: shouldContinue
         )
         try decoder.finish()
+        // The archive format stores files only. An empty blob directory is still
+        // part of a valid snapshot, including archives written by older versions.
+        try fileManager.createDirectory(
+            at: destinationDirectory.appendingPathComponent("blobs", isDirectory: true),
+            withIntermediateDirectories: true
+        )
         return header.sourceKey
     }
 }

@@ -6,13 +6,11 @@ import UniformTypeIdentifiers
 import MacClippyCore
 import MacClippyPlatform
 
-
 import ServiceManagement
 
 extension MacClippySettingsView {
     #if DEBUG
     func insertRemoteClipboardSample() {
-        guard let delegate = NSApp.delegate as? AppDelegate else { return }
         diagnosticsMessage = nil
         diagnosticsMessageIsError = false
         do {
@@ -26,21 +24,18 @@ extension MacClippySettingsView {
     #endif
 
     func refreshStorageHealth() {
-        guard let delegate = NSApp.delegate as? AppDelegate else { return }
         delegate.refreshStorageHealth { health in
             storageHealth = health
         }
     }
 
     func refreshStorageUsage() {
-        guard let delegate = NSApp.delegate as? AppDelegate else { return }
         delegate.refreshStorageUsage { usage in
             storageUsage = usage
         }
     }
 
     func compressOldImages() {
-        guard let delegate = NSApp.delegate as? AppDelegate else { return }
         imageCompressMessage = nil
         imageCompressMessageIsError = false
         isCompressingImages = true
@@ -61,7 +56,6 @@ extension MacClippySettingsView {
     }
 
     func repairSearchIndex() {
-        guard let delegate = NSApp.delegate as? AppDelegate else { return }
         diagnosticsMessage = nil
         diagnosticsMessageIsError = false
         isRepairingSearchIndex = true
@@ -72,7 +66,9 @@ extension MacClippySettingsView {
                 if report.failedDocuments == 0 {
                     diagnosticsMessage = "Search index repaired (\(report.documentsWritten) documents)."
                 } else {
-                    diagnosticsMessage = "Search index repair completed with \(report.failedDocuments) unreadable record(s). Export diagnostics and review storage health."
+                    diagnosticsMessage =
+                        "Search index repair completed with \(report.failedDocuments) unreadable record(s)."
+                        + " Export diagnostics and review storage health."
                     diagnosticsMessageIsError = true
                 }
                 refreshStorageHealth()
@@ -104,8 +100,7 @@ extension MacClippySettingsView {
     }
 
     func createBackup() {
-        guard let delegate = NSApp.delegate as? AppDelegate,
-              let passphrase = MacClippyBackupPassphrasePrompt.promptForCreation() else { return }
+        guard let passphrase = MacClippyBackupPassphrasePrompt.promptForCreation() else { return }
         let panel = NSSavePanel()
         panel.canCreateDirectories = true
         let archiveType = UTType(filenameExtension: MacClippyBackupSettingsPolicy.archivePathExtension) ?? .data
@@ -137,7 +132,6 @@ extension MacClippySettingsView {
     }
 
     func chooseBackupToRestore() {
-        guard let delegate = NSApp.delegate as? AppDelegate else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
@@ -187,7 +181,6 @@ extension MacClippySettingsView {
     }
 
     func exportDiagnostics() {
-        guard let delegate = NSApp.delegate as? AppDelegate else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.json]
         panel.canCreateDirectories = true
@@ -249,7 +242,6 @@ extension MacClippySettingsView {
     }
 
     func deleteUnpinnedHistory() {
-        guard let delegate = NSApp.delegate as? AppDelegate else { return }
         historyDeletionMessage = nil
         historyDeletionMessageIsError = false
         isDeletingHistory = true
@@ -261,7 +253,9 @@ extension MacClippySettingsView {
                 if failures == 0 {
                     historyDeletionMessage = "Deleted \(batch.deletedIDs.count) unpinned item(s)."
                 } else {
-                    historyDeletionMessage = "Deleted \(batch.deletedIDs.count) item(s); \(failures) could not be removed. Export diagnostics and try again."
+                    historyDeletionMessage =
+                        "Deleted \(batch.deletedIDs.count) item(s); \(failures) could not be removed."
+                        + " Export diagnostics and try again."
                     historyDeletionMessageIsError = true
                 }
             case .failure:
@@ -303,7 +297,8 @@ extension MacClippySettingsView {
             }
             MacClippySettingsGroup(
                 title: "Backup & diagnostics",
-                subtitle: "Diagnostics contain health counters and redacted events only. A backup includes local history, pinboards, snippets, and images."
+                subtitle: "Diagnostics contain health counters and redacted events only."
+                    + " A backup includes local history, pinboards, snippets, and images."
             ) {
                 MacClippySettingsRow(
                     title: "Export diagnostics",

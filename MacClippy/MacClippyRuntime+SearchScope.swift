@@ -2,37 +2,36 @@ import Foundation
 import MacClippyCore
 
 extension MacClippyRuntime {
-    func structuredHistorySearchBatch(
-        _ context: MacClippyHistoryStructuredPageContext,
-        after cursor: MacClippySearchCursor?,
-        scope: MacClippyHistorySearchScope,
-        limit: Int,
+    func projectedSearchEntries(
+        _ matches: [MacClippyHistoryMatch], context: MacClippyHistoryStructuredPageContext?,
         shouldCancel: () -> Bool
-    ) throws -> (hits: [SearchHit], entriesByID: [RecordID: MacClippyHistoryEntry]) {
-        let (hits, metas, knownKinds) = try withStoreLock {
-            try ensureHistorySearchScopeLocked(scope, query: context.query)
-            let hits = try searchStore.searchScoped(
-                terms: context.query.bareTerms, limit: limit, after: cursor,
-                scope: scope.recordScope
-            )
-            let ids = hits.map(\.id)
-            let kinds = context.needsKind ? try clipboardStore.contentKinds(for: ids) : [:]
-            return (hits, try clipboardStore.metas(for: ids), kinds)
+    ) throws -> [RecordID: MacClippyHistoryEntry] {
+        let hits = matches.map { SearchHit(kind: .clipboardItem, id: $0.cursor.id, snippet: $0.snippet) }
+        let ids = hits.map(\.id)
+        guard !ids.isEmpty else { return [:] }
+        let (metas, knownKinds) = try withStoreLock {
+            let kinds = context?.needsKind == true ? try clipboardStore.contentKinds(for: ids) : [:]
+            return (try clipboardStore.metas(for: ids), kinds)
         }
-        let matches = try matchingStructuredHits(
-            hits, metasByID: Dictionary(uniqueKeysWithValues: metas.map { ($0.id, $0) }),
-            limit: hits.count, query: context.query, needsKind: context.needsKind,
-            knownKinds: knownKinds, shouldCancel: shouldCancel
-        )
-        let entriesByID = try entries(for: matches.map { $0.1 }, validateContentKind: true)
+        let metasByID = Dictionary(uniqueKeysWithValues: metas.map { ($0.id, $0) })
+        let matched: [(SearchHit, ClipboardItemMeta)]
+        if let context {
+            matched = try matchingStructuredHits(
+                hits, metasByID: metasByID, limit: hits.count, query: context.query,
+                needsKind: context.needsKind, knownKinds: knownKinds, shouldCancel: shouldCancel
+            )
+        } else {
+            matched = hits.compactMap { hit in metasByID[hit.id].map { (hit, $0) } }
+        }
+        let entriesByID = try entries(for: matched.map(\.1), validateContentKind: true)
         var projected: [RecordID: MacClippyHistoryEntry] = [:]
-        for (hit, meta) in matches {
-            guard !shouldCancel() else { return ([], [:]) }
+        for (hit, meta) in matched {
+            guard !shouldCancel() else { return [:] }
             guard let entry = entriesByID[hit.id],
-                  context.requestedKind == nil || entry.contentKind == context.requestedKind else { continue }
+                  context?.requestedKind == nil || entry.contentKind == context?.requestedKind else { continue }
             projected[hit.id] = historySearchEntry(hit, meta: meta, entry: entry)
         }
-        return (hits, projected)
+        return projected
     }
 
     func historySearchEntry(
@@ -55,8 +54,7 @@ extension MacClippyRuntime {
             try withStoreLock { try ensureHistorySearchScopeLocked(cached, query: context.query) }
             // Legacy app-name resolution can change without a database write.
             // Re-evaluate app clauses on a continuation. A changed candidate
-            // set invalidates the old rank cursor, including newly eligible
-            // records ranked before it. An unchanged set can reuse its TEMP table.
+            // set invalidates the cursor, including newly eligible records ahead of it.
             let resolvesAppName = context.query.clauses.contains { clause in
                 if case .app = clause { return true }
                 return false
@@ -86,15 +84,6 @@ extension MacClippyRuntime {
         guard scope.ownerID == searchScopeOwnerID, scope.query == query,
               try clipboardStore.recordsRevision() == scope.clipboardRevision else {
             throw MacClippyHistoryPageError.searchIndexChanged
-        }
-    }
-
-    func ensureStructuredSearchRevision(_ revision: Int64, scope: MacClippyHistorySearchScope) throws {
-        try withStoreLock {
-            try ensureHistorySearchScopeLocked(scope, query: scope.query)
-            guard try searchStore.indexRevision() == revision else {
-                throw MacClippyHistoryPageError.searchIndexChanged
-            }
         }
     }
 

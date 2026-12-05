@@ -10,7 +10,7 @@ struct MacClippyApp: App {
 
     var body: some Scene {
         Settings {
-            MacClippySettingsDefaultsHost(provider: appDelegate.settingsDefaultsProvider)
+            MacClippySettingsDefaultsHost(delegate: appDelegate)
         }
         .commands {
             CommandGroup(after: .appSettings) {

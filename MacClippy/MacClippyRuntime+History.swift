@@ -41,6 +41,9 @@ extension MacClippyRuntime {
               let contentKind = meta.contentKind else {
             return nil
         }
+        if contentKind == .files, !meta.preview.hasPrefix(MacClippyFilePresentation.storedFilePreviewPrefix) {
+            return nil
+        }
         let fileURLs = contentKind == .files
             ? MacClippyDockPageLoadPolicy.fileURLs(fromPreview: meta.preview)
             : []

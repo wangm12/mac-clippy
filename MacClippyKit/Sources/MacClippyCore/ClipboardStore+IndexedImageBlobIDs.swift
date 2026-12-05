@@ -2,9 +2,8 @@ import Foundation
 import GRDB
 
 extension MacClippyClipboardStore {
-    /// Reads the already materialized image attachment index in stable pages.
-    /// The storage dashboard uses this advisory view so opening Settings does
-    /// not decrypt every image record or trigger legacy index backfill.
+    /// Reads materialized image attachment IDs in stable pages. Legacy rows
+    /// may still need authentication before all primary attachments appear here.
     public func indexedImageBlobIDs(after cursor: String?, limit: Int) throws -> [String] {
         try imageBlobIDs(after: cursor, limit: limit, requireVerifiedReferences: false)
     }

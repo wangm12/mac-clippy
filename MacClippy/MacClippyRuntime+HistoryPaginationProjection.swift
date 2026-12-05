@@ -51,10 +51,6 @@ extension MacClippyRuntime {
         )
     }
 
-    func recencySorted(_ items: [MacClippyHistoryEntry]) -> [MacClippyHistoryEntry] {
-        MacClippyHistoryRecencyOrder.sorted(items)
-    }
-
     func historyCursor(for meta: ClipboardItemMeta) -> MacClippyClipboardHistoryCursor {
         MacClippyClipboardHistoryCursor(
             modified: meta.modified,

@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 
 @testable import MacClippy
@@ -11,6 +12,7 @@ final class MacClippyQueuePasteModelTests: XCTestCase {
     private var tempRoot: URL!
     private var pasteboard: NSPasteboard!
     private var postedEventCount: Int = 0
+    private var afterPostedEvent: (() -> Void)?
     private var runtime: MacClippyRuntime!
 
     override func setUpWithError() throws {
@@ -29,9 +31,11 @@ final class MacClippyQueuePasteModelTests: XCTestCase {
             isProcessTrusted: { true },
             postEvents: { [weak self] _, _ in
                 self?.postedEventCount &+= 1
+                self?.afterPostedEvent?()
             },
             postEventsToProcess: { [weak self] _, _, _ in
                 self?.postedEventCount &+= 1
+                self?.afterPostedEvent?()
             }
         )
         runtime = try MacClippyRuntime(paths: paths, pasteInjector: injector)
@@ -44,6 +48,65 @@ final class MacClippyQueuePasteModelTests: XCTestCase {
         if let tempRoot {
             try? FileManager.default.removeItem(at: tempRoot)
         }
+    }
+
+    @MainActor
+    func testHiddenQueuePresentsPartialCountsInSeparateDesktopPanel() throws {
+        _ = try runtime.appendTestRecord(.text("first"))
+        _ = try runtime.appendTestRecord(.rtf(Data("{\\rtf1 not valid RTF".utf8)))
+        _ = try runtime.appendTestRecord(.text("last"))
+        let controller = try hiddenQueueController()
+        defer { controller.cleanup() }
+        let model = controller.model
+        model.pasteQueued { XCTFail("Partial completion should retain its own feedback") }
+        MacClippyTestWait.until({ controller.toastPanel?.isVisible == true }, failOnTimeout: true)
+        let toast = try XCTUnwrap(controller.toastPanel?.contentView as? NSHostingView<MacClippyCopyToastView>)
+        XCTAssertEqual(toast.rootView.title, "Pasted 2, 1 unavailable")
+        XCTAssertEqual(toast.rootView.systemImage, "exclamationmark.triangle.fill")
+        XCTAssertFalse(model.isSessionActive)
+        XCTAssertFalse(try XCTUnwrap(controller.panel).isVisible)
+        XCTAssertEqual(postedEventCount, 2)
+    }
+
+    @MainActor
+    func testInterruptedHiddenQueueShowsCommittedAndRemainingCountsAfterSessionEnded() throws {
+        for index in 0..<3 { _ = try runtime.appendTestRecord(.text("queue item \(index)")) }
+        let controller = try hiddenQueueController()
+        defer { controller.cleanup() }
+        let model = controller.model
+        model.workQueue.suspend()
+        do {
+            defer { model.workQueue.resume() }
+            model.pasteQueued { XCTFail("An interrupted queue must not report success") }
+            let token = try XCTUnwrap(model.queuePasteCancellationToken)
+            afterPostedEvent = { token.cancel() }
+        }
+        model.workQueue.sync {}
+        controller.hide()
+        MacClippyMainHop.flushCapturedWork()
+        let toast = try XCTUnwrap(controller.toastPanel?.contentView as? NSHostingView<MacClippyCopyToastView>)
+        XCTAssertEqual(toast.rootView.title, "Pasted 1, 2 remaining · Stopped")
+        XCTAssertTrue(controller.toastPanel?.isVisible == true)
+        XCTAssertFalse(try XCTUnwrap(controller.panel).isVisible)
+        XCTAssertNil(model.actionFeedback)
+        XCTAssertEqual(postedEventCount, 1)
+    }
+
+    @MainActor
+    private func hiddenQueueController() throws -> MacClippyDockController {
+        let controller = MacClippyDockController(runtime: runtime)
+        controller.panel = MacClippyDockPanel(contentRect: NSRect(x: 100, y: 100, width: 680, height: 180))
+        controller.panel?.animationBehavior = .none
+        controller.panel?.orderFrontRegardless()
+        let model = controller.model
+        model.beginSession()
+        model.reload()
+        MacClippyTestWait.until({ model.historyItems.count == 3 }, failOnTimeout: true)
+        model.selectAllVisible()
+        MacClippyTestWait.until({ model.selectionIsReady }, failOnTimeout: true)
+        _ = controller.prepareVisualTransitionBeforePaste()
+        XCTAssertFalse(try XCTUnwrap(controller.panel).isVisible)
+        return controller
     }
 
     @MainActor
@@ -138,7 +201,7 @@ final class MacClippyQueuePasteModelTests: XCTestCase {
         wait { model.actionFeedback != nil || model.errorMessage != nil }
 
         XCTAssertFalse(didClose, "a manual-paste stop must keep the dock open")
-        guard case let .queuePasteManualStop(injectedCount, remainingCount) = model.actionFeedback else {
+        guard case let .queuePasteManualStop(injectedCount, remainingCount, _) = model.actionFeedback else {
             XCTFail("expected .queuePasteManualStop, got \(String(describing: model.actionFeedback))")
             return
         }

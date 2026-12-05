@@ -3,6 +3,7 @@ import MacClippyCore
 import SwiftUI
 
 struct MacClippyCloudBackupSettingsGroup: View {
+    let delegate: AppDelegate
     @ObservedObject private var manager = MacClippyCloudBackupManager.shared
     @State private var isWorking = false
     @State private var statusMessage: String?
@@ -65,6 +66,8 @@ struct MacClippyCloudBackupSettingsGroup: View {
             }
             if isWorking {
                 ProgressView("Running cloud backup task…").controlSize(.small)
+            } else if manager.activeBackupID != nil {
+                ProgressView("Cloud backup in progress…").controlSize(.small)
             }
             if let statusMessage {
                 MacClippySettingsNote(text: statusMessage, tone: statusIsError ? .danger : .info)
@@ -104,7 +107,7 @@ struct MacClippyCloudBackupSettingsGroup: View {
             ) {
                 HStack(spacing: 8) {
                     Button("Back Up Now") { backUpToICloudNow() }
-                        .disabled(isWorking)
+                        .disabled(isWorking || manager.activeBackupID != nil)
                     Button("Restore…") { openICloudRestorePicker() }
                         .disabled(isWorking)
                 }
@@ -154,7 +157,7 @@ struct MacClippyCloudBackupSettingsGroup: View {
             ) {
                 HStack(spacing: 8) {
                     Button("Back Up Now") { backUpToGoogleDriveNow() }
-                        .disabled(isWorking || !manager.isGoogleConnected)
+                        .disabled(isWorking || manager.activeBackupID != nil || !manager.isGoogleConnected)
                     Button("Restore…") { openGoogleDrivePicker() }
                         .disabled(isWorking || !manager.isGoogleConnected)
                 }
@@ -232,31 +235,53 @@ private extension MacClippyCloudBackupSettingsGroup {
     }
 
     func backUpToICloudNow() {
-        guard let delegate = NSApp.delegate as? AppDelegate,
-              let passphrase = resolvedPassphraseForBackup() else { return }
+        runManualBackup { archiveURL, fileName, _ in
+            let savedURL = try manager.publishArchiveToFolder(
+                sourceArchiveURL: archiveURL, fileName: fileName, folderURL: manager.resolvedICloudFolderURL)
+            return "Saved iCloud backup \(savedURL.lastPathComponent)."
+        }
+    }
+
+    func runManualBackup(
+        publish: @escaping @MainActor (URL, String, UUID) async throws -> String
+    ) {
+        guard let id = manager.beginCloudBackup() else {
+            setStatus("A cloud backup is already in progress.", isError: false)
+            return
+        }
+        guard let passphrase = resolvedPassphraseForBackup() else {
+            manager.finishCloudBackup(id, succeeded: false)
+            return
+        }
         isWorking = true
         setStatus("Creating encrypted archive…", isError: false)
-        let tempArchiveURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent(MacClippyCloudBackupManager.timestampedArchiveFileName())
-        delegate.createArchiveBackup(at: tempArchiveURL, passphrase: passphrase, overwrite: true) { result in
-            defer { try? FileManager.default.removeItem(at: tempArchiveURL) }
-            switch result {
-            case .success:
-                do {
-                    let savedURL = try manager.publishArchiveToFolder(
-                        sourceArchiveURL: tempArchiveURL,
-                        fileName: tempArchiveURL.lastPathComponent,
-                        folderURL: manager.resolvedICloudFolderURL
-                    )
-                    manager.markBackupSucceeded()
-                    setStatus("Saved iCloud backup \(savedURL.lastPathComponent).", isError: false)
-                } catch {
-                    setStatus("Failed moving archive to iCloud folder: \(error.localizedDescription)", isError: true)
-                }
-            case let .failure(error):
-                setStatus(MacClippyBackupPassphrasePrompt.userMessage(for: error), isError: true)
+        let fileName = MacClippyCloudBackupManager.timestampedArchiveFileName()
+        let archiveURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MacClippy-Manual-\(id).macclippybackup")
+        Task {
+            var succeeded = false
+            defer {
+                try? FileManager.default.removeItem(at: archiveURL)
+                isWorking = false
+                manager.finishCloudBackup(id, succeeded: succeeded)
             }
-            isWorking = false
+            do {
+                let _: MacClippyBackupManifest = try await withCheckedThrowingContinuation { continuation in
+                    delegate.createArchiveBackup(at: archiveURL, passphrase: passphrase) {
+                        continuation.resume(with: $0)
+                    }
+                }
+                guard manager.isCurrentBackup(id) else { throw CancellationError() }
+                let message = try await publish(archiveURL, fileName, id)
+                guard manager.isCurrentBackup(id) else { throw CancellationError() }
+                succeeded = true
+                setStatus(message, isError: false)
+            } catch is CancellationError {
+                setStatus("Cloud backup interrupted.", isError: true)
+            } catch {
+                setStatus(MacClippyBackupPassphrasePrompt.userMessage(for: error,
+                    fallback: "Cloud backup failed: \(error.localizedDescription)"), isError: true)
+            }
         }
     }
 
@@ -266,8 +291,7 @@ private extension MacClippyCloudBackupSettingsGroup {
     }
 
     func restoreFromICloud(_ item: MacClippyCloudLocalBackupItem) {
-        guard let delegate = NSApp.delegate as? AppDelegate,
-              let passphrase = MacClippyBackupPassphrasePrompt.promptForUnlock() else { return }
+        guard let passphrase = MacClippyBackupPassphrasePrompt.promptForUnlock() else { return }
         isWorking = true
         setStatus("Preparing \(item.name)…", isError: false)
         Task {
@@ -320,37 +344,12 @@ private extension MacClippyCloudBackupSettingsGroup {
     }
 
     func backUpToGoogleDriveNow() {
-        guard let delegate = NSApp.delegate as? AppDelegate,
-              let passphrase = resolvedPassphraseForBackup() else { return }
-        isWorking = true
-        setStatus("Creating and uploading archive…", isError: false)
-        let fileName = MacClippyCloudBackupManager.timestampedArchiveFileName()
-        let tempArchiveURL = FileManager.default.temporaryDirectory.appendingPathComponent(fileName)
-        delegate.createArchiveBackup(at: tempArchiveURL, passphrase: passphrase, overwrite: true) { result in
-            switch result {
-            case .success:
-                Task {
-                    defer { try? FileManager.default.removeItem(at: tempArchiveURL) }
-                    do {
-                        let uploaded = try await manager.driveClient.uploadBackup(
-                            fileURL: tempArchiveURL,
-                            fileName: fileName
-                        )
-                        try? await manager.driveClient.pruneOldBackups(
-                            keepLatest: MacClippyCloudBackupManager.defaultKeepLatest
-                        )
-                        manager.markBackupSucceeded()
-                        setStatus("Uploaded \(uploaded.name) to Google Drive.", isError: false)
-                    } catch {
-                        setStatus("Google Drive upload failed: \(error.localizedDescription)", isError: true)
-                    }
-                    isWorking = false
-                }
-            case let .failure(error):
-                try? FileManager.default.removeItem(at: tempArchiveURL)
-                setStatus(MacClippyBackupPassphrasePrompt.userMessage(for: error), isError: true)
-                isWorking = false
-            }
+        runManualBackup { archiveURL, fileName, id in
+            setStatus("Uploading encrypted archive to Google Drive…", isError: false)
+            let uploaded = try await manager.driveClient.uploadBackup(fileURL: archiveURL, fileName: fileName)
+            guard manager.isCurrentBackup(id) else { throw CancellationError() }
+            try? await manager.driveClient.pruneOldBackups(keepLatest: MacClippyCloudBackupManager.defaultKeepLatest)
+            return "Uploaded \(uploaded.name) to Google Drive."
         }
     }
 
@@ -368,8 +367,7 @@ private extension MacClippyCloudBackupSettingsGroup {
     }
 
     func restoreFromGoogleDrive(_ file: MacClippyGoogleDriveBackupFile) {
-        guard let delegate = NSApp.delegate as? AppDelegate,
-              let passphrase = MacClippyBackupPassphrasePrompt.promptForUnlock() else { return }
+        guard let passphrase = MacClippyBackupPassphrasePrompt.promptForUnlock() else { return }
         isWorking = true
         setStatus("Downloading \(file.name)…", isError: false)
         let tempArchiveURL = FileManager.default.temporaryDirectory

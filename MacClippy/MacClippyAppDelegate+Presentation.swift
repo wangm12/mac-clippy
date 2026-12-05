@@ -69,7 +69,7 @@ extension AppDelegate {
 #endif
         NSApp.activate(ignoringOtherApps: true)
         let coordinator = MacClippySettingsWindowCoordinator.shared
-        coordinator.configureDefaultsProvider(settingsDefaultsProvider)
+        coordinator.configure(with: self)
         coordinator.bringToFront()
     }
 

@@ -1,20 +1,37 @@
 import MacClippyCore
 
 extension MacClippyRuntime {
-    private static let storageUsagePageSize = 64
-
     func storageUsage() throws -> MacClippyStorageUsage {
         let caps = retentionPolicyOverride ?? MacClippyRetentionPreferences.policy(from: preferencesDefaults)
-        let itemCount = try withStoreLock { Int(try clipboardStore.databaseRowCount() ?? 0) }
-        let imageBytes = try storageUsageImageBytes()
+        let payload: MacClippyLibraryPayloadUsage?
+        do {
+            payload = try RetentionPolicy.libraryPayloadUsage(store: clipboardStore, blobs: blobStore) {
+                try PinboardStore.protectedIDs(from: self.pinboardStore)
+            }
+        } catch {
+            MacClippyLog.record(
+                category: .storage, code: .databaseHealthFailed, operation: "storage_budget_measurement",
+                recoveryAction: "check_storage_health", impact: "budget_usage_unavailable"
+            )
+            payload = nil
+        }
+        let itemCount = try payload?.itemCount ?? withStoreLock { Int(try clipboardStore.databaseRowCount() ?? 0) }
         #if DEBUG
             MacClippyMaintenanceIOTestHooks.afterStorageSnapshot()
         #endif
-        let totalBytes = MacClippyStorageDashboardPolicy.directoryByteCount(at: paths.blobsURL)
-            + MacClippyStorageDashboardPolicy.directoryByteCount(at: paths.databasesURL)
+        let totalBytes: Int64
+        do {
+            totalBytes = try MacClippyStorageDashboardPolicy.directoryAllocatedByteCount(at: paths.rootURL)
+        } catch {
+            MacClippyLog.record(
+                category: .storage, code: .databaseHealthFailed, operation: "storage_disk_measurement",
+                recoveryAction: "check_storage_health", impact: "disk_usage_unavailable"
+            )
+            totalBytes = MacClippyStorageUsage.unavailableDiskByteCount
+        }
         return MacClippyStorageUsage(
             itemCount: itemCount,
-            imageBytes: imageBytes,
+            imageBytes: payload?.imageBytes ?? 0,
             totalBytes: totalBytes,
             maxItems: caps.maxItems ?? MacClippyStorageCapPolicy.defaultMaxItems,
             maxImageBytes: Int64(
@@ -24,28 +41,8 @@ extension MacClippyRuntime {
             maxTotalBytes: Int64(
                 caps.maxTotalBytes
                     ?? MacClippyStorageCapPolicy.defaultMaxHistoryMegabytes * 1_024 * 1_024
-            )
+            ),
+            unprotectedHistory: payload?.unprotectedHistory
         )
-    }
-
-    private func storageUsageImageBytes() throws -> Int64 {
-        var total: Int64 = 0
-        var cursor: String?
-        while true {
-            let page = try withStoreLock {
-                try clipboardStore.indexedImageBlobIDs(
-                    after: cursor,
-                    limit: Self.storageUsagePageSize
-                )
-            }
-            for blobID in page {
-                if let size = try? blobStore.byteSizeChecked(id: blobID) {
-                    total += Int64(size)
-                }
-            }
-            guard page.count == Self.storageUsagePageSize, let last = page.last else { break }
-            cursor = last
-        }
-        return total
     }
 }
